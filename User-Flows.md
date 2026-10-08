@@ -1,10 +1,311 @@
 # User Flows
 
-## 1. {{흐름 이름}}
-```
-{{시작 화면}} -> {{행동}} -> {{결과 화면}}
-```
-- 전제 조건: {{로그인 여부 등}}
-- 예외 흐름: {{실패 시 동작}}
+> **기준:** 2차 Repository `develop`(4a944e8)의 Frontend 라우트([App.tsx](https://github.com/Team-likelion-2nd-Project/likelion-devops-7th-team04/blob/develop/frontend/src/App.tsx), `admin/AdminApp.tsx`)와 API 호출 코드 · 작성 2026-10-08 · 관련 Issue #21
+> **표시:** 🔒 로그인 필요 · 🛡️ 관리자 전용 · ⚠️ 3차에서 바뀌거나 개선할 부분
+> 결제는 현재 **모의 결제**(결제 모달 → `POST /api/payments`)입니다. 3차 목표인 토스 결제 흐름은 [4-2](#4-2-결제-3차-목표-토스--결제-분리)와 [ERD](ERD#결제-흐름과-테이블)를 참고하세요.
 
-## 2. {{흐름 이름}}
+## 목차
+1. [화면 지도](#화면-지도)
+2. [화면 목록](#화면-목록)
+3. [회원가입 · 로그인](#1-회원가입--로그인)
+4. [호텔 둘러보기 (비회원)](#2-호텔-둘러보기-비회원)
+5. [객실 검색 · 예약 생성](#3-객실-검색--예약-생성)
+6. [결제](#4-결제-현재-모의-결제)
+7. [결제 대기 예약 다시 결제](#5-결제-대기-예약-다시-결제)
+8. [내 예약 확인 · 취소](#6-내-예약-확인--취소)
+9. [결제 내역](#7-결제-내역)
+10. [회원 정보 · 비밀번호 · 탈퇴](#8-회원-정보--비밀번호--탈퇴)
+11. [챗봇](#9-챗봇)
+12. [관리자](#10-관리자)
+13. [공통 예외 처리](#공통-예외-처리)
+14. [성능 테스트 시나리오와의 연결](#성능-테스트-시나리오와의-연결)
+15. [3차 개선 포인트](#3차-개선-포인트)
+
+---
+
+## 화면 지도
+
+```mermaid
+flowchart TD
+  MAIN["메인 /"] --> HOTELS["호텔 목록 /hotels"]
+  MAIN --> PHILO["브랜드 소개 /philosophy/:slug"]
+  MAIN --> NOTICE["공지 /notices ⚠️ 빈 화면"]
+  HOTELS --> HDETAIL["호텔 상세 /hotels/:hotelId"]
+  HDETAIL --> STAY["객실 소개 /hotels/:hotelId/stay"]
+  HDETAIL --> WATERS["부대시설 /hotels/:hotelId/waters"]
+  STAY --> RDETAIL["객실 상세 /hotels/:hotelId/rooms/:roomId"]
+
+  MAIN --> RES["① 예약 조건 /reservation"]
+  RES --> RSEL["② 객실 선택 /reservation/rooms"]
+  RSEL --> ROPT["③ 옵션·요금 /reservation/options"]
+  ROPT -- "🔒 예약 생성" --> RDONE["④ 예약 완료 /reservation/complete/:id"]
+  RDONE -- "결제하기" --> PAY{{"결제 모달"}}
+  PAY --> PAYDONE{{"결제 완료 모달"}}
+  PAYDONE --> PAYLIST
+
+  subgraph ACCOUNT["🔒 마이페이지 (AccountLayout 사이드바)"]
+    MY["회원 정보 /mypage"]
+    PW["비밀번호 변경 /mypage/password"]
+    WD["회원 탈퇴 /mypage/withdraw"]
+    RLIST["예약 내역 /mypage/reservations"]
+    RDET["예약 상세 /mypage/reservations/:id"]
+    PAYLIST["결제 내역 /mypage/payments"]
+    PEND["결제 대기 /mypage/payments/pending"]
+    PDET["결제 상세 /mypage/payments/:id"]
+  end
+  RLIST --> RDET
+  RDET -- "결제하기 / 취소" --> PAY
+  PEND -- "결제하기" --> PAY
+  PAYLIST --> PDET
+  PDET --> RDET
+
+  LOGIN["로그인 /login"] <--> SIGNUP["회원가입 /signup"]
+  CHAT(["챗봇 위젯 · 모든 고객 화면"])
+```
+
+관리자 화면(`/admin/*`)은 고객 화면과 레이아웃과 라우트가 완전히 분리되어 있습니다. [10. 관리자](#10-관리자)에서 다룹니다.
+
+## 화면 목록
+
+### 고객 (25개 라우트)
+
+| 구분 | 경로 | 컴포넌트 | 로그인 | 호출 API |
+|---|---|---|---|---|
+| 메인 | `/` | MainPage | - | - |
+| 브랜드 소개 | `/philosophy/:slug` | PhilosophyPage | - | - (정적) |
+| 호텔 목록 | `/hotels` | HotelsPage | - | - ⚠️ 프론트 하드코딩(`data/hotels.ts`) |
+| 호텔 상세 | `/hotels/:hotelId` | HotelDetailPage | - | - ⚠️ 하드코딩 |
+| 객실 소개 | `/hotels/:hotelId/stay` | HotelStayPage | - | `GET /api/hotels/:hotelId/rooms` |
+| 객실 상세 | `/hotels/:hotelId/rooms/:roomId` | RoomDetailPage | - | `GET /api/hotels/:hotelId/rooms/:roomId` |
+| 부대시설 | `/hotels/:hotelId/waters` | HotelWatersPage | - | - ⚠️ 규정 하드코딩 |
+| 공지 | `/notices` | NoticesPage | - | - ⚠️ placeholder |
+| 예약 조건 | `/reservation` | ReservationPage | - | - |
+| 객실 선택 | `/reservation/rooms` | RoomSelectionPage | - | `GET /api/hotels/:hotelId/rooms/search` |
+| 옵션·요금 | `/reservation/options` | ReservationOptionsPage | 🔒 (예약 버튼) | `GET .../rooms/:roomId`, `GET .../availability`, `POST /api/bookings` |
+| 예약 완료 | `/reservation/complete/:reservationId` | ReservationCompletePage | 🔒 | `GET /api/bookings/me`, `GET /api/bookings/:id/facilities`, `POST /api/payments` |
+| 회원 정보 | `/mypage` | MyPage | 🔒 | `GET·PUT /api/users/me` |
+| 비밀번호 변경 | `/mypage/password` | ChangePasswordPage | 🔒 | `PATCH /api/auth/password` |
+| 회원 탈퇴 | `/mypage/withdraw` | WithdrawPage | 🔒 | `DELETE /api/users/me` |
+| 예약 내역 | `/mypage/reservations` | ReservationHistoryPage | 🔒 | `GET /api/bookings/me` |
+| 예약 상세 | `/mypage/reservations/:reservationId` | ReservationDetailPage | 🔒 | `GET /api/bookings/me`, `PUT /api/bookings/:id`(취소), `POST /api/payments` |
+| 결제 내역 | `/mypage/payments` | PaymentsPage | 🔒 | `GET /api/payments/me` |
+| 결제 대기 | `/mypage/payments/pending` | PaymentsPendingPage | 🔒 | `GET /api/bookings/me`, `POST /api/payments` |
+| 결제 상세 | `/mypage/payments/:paymentId` | PaymentDetailPage | 🔒 | `GET /api/payments/me`, `GET /api/bookings/me` |
+| 로그인 | `/login` | LoginPage | - | `POST /api/auth/login` |
+| 회원가입 | `/signup` | SignupPage | - | `POST /api/auth/register` |
+| 챗봇 (위젯) | 모든 고객 화면 | ChatWidget | 선택 | `POST /api/chat-bots/messages` |
+
+### 관리자 (7개 라우트)
+
+| 구분 | 경로 | 컴포넌트 | 호출 API |
+|---|---|---|---|
+| 관리자 로그인 | `/admin/login` | AdminLoginPage | `POST /api/auth/admin/login` |
+| 대시보드 | `/admin` | AdminDashboardPage | `GET /api/hotels`, `GET /api/hotels/:id/rooms`, `GET /api/bookings/hotels/:id/stats` |
+| 회원 목록 | `/admin/users` | AdminUsersPage | `GET /api/users` |
+| 회원 상세 | `/admin/users/:userId` | AdminUserDetailPage | `GET /api/users/:userId` |
+| 호텔 목록 | `/admin/hotels` | AdminHotelsPage | `GET /api/hotels` |
+| 호텔 상세 | `/admin/hotels/:hotelId` | AdminHotelDetailPage | 호텔·객실·통계 조회, `POST /api/hotels/:id/rooms`(객실 등록) |
+| 객실 상세 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminRoomDetailPage | 객실·가용성 조회, `PUT`(수정), `DELETE`(삭제) |
+
+---
+
+## 1. 회원가입 · 로그인
+
+```
+로그인 /login -> 이메일·비밀번호 입력 -> POST /api/auth/login -> 메인 /
+회원가입 /signup -> 정보 입력 -> POST /api/auth/register -> (자동 로그인) 메인 /
+앱 시작(새로고침) -> POST /api/auth/refresh (쿠키) -> 로그인 상태 복구
+로그아웃 (헤더) -> POST /api/auth/logout -> 메인 /
+```
+- **전제 조건:** 없음
+- **토큰 관리:**
+  - Access Token은 메모리에만 저장해요. 그래서 새로고침하면 사라져요.
+  - Refresh Token은 httpOnly 쿠키에 있어요. 앱이 시작될 때 이 쿠키로 조용히 재발급받아 로그인 상태를 복구해요.
+- **예외 흐름:**
+  - 이메일·비밀번호가 틀리면 로그인 화면에 오류 메시지를 보여줘요.
+  - 이미 가입된 이메일이면 회원가입 화면에 오류 메시지를 보여줘요.
+  - Refresh 쿠키가 없거나 만료됐으면 비로그인 상태로 계속 진행해요.
+- ⚠️ 로그인하면 항상 메인(`/`)으로 이동해요. 로그인 전에 보던 화면(예: 예약 옵션)으로 돌아가지 않아요.
+
+## 2. 호텔 둘러보기 (비회원)
+
+```
+메인 / -> 호텔 목록 /hotels -> 호텔 상세 /hotels/:hotelId
+  -> 객실 소개 /stay (GET /api/hotels/:hotelId/rooms) -> 객실 상세 /rooms/:roomId (GET .../rooms/:roomId)
+  -> 부대시설 /waters
+```
+- **전제 조건:** 없음 (로그인 불필요)
+- **예외 흐름:**
+  - 존재하지 않는 `hotelId`면 HotelLayout에서 처리해요.
+  - 객실 API가 실패하면 화면에 오류 문구를 보여줘요.
+- ⚠️ 호텔 목록과 호텔 상세는 API가 아니라 프론트 파일(`data/hotels.ts`)에 하드코딩되어 있어요. 객실 정보만 API로 받아와요.
+
+## 3. 객실 검색 · 예약 생성
+
+```
+① 예약 조건 /reservation -> 호텔·체크인/아웃·객실별 인원 선택
+② 객실 선택 /reservation/rooms -> GET /api/hotels/:hotelId/rooms/search?checkIn&checkOut&guests -> 객실 선택
+③ 옵션·요금 /reservation/options -> GET .../rooms/:roomId, GET .../availability(날짜별 요금)
+   -> 수영장·라운지 이용 인원 선택 -> 🔒 예약하기 -> POST /api/bookings
+④ 예약 완료 /reservation/complete/:reservationId (예약 상태 PENDING_PAYMENT)
+```
+- **전제 조건:**
+  - ①~③은 로그인 없이 볼 수 있어요.
+  - ③에서 **예약하기** 버튼을 누를 때 로그인이 필요해요.
+- **데이터 전달:**
+  - 검색 조건은 URL 쿼리로 다음 화면에 넘겨요.
+  - ④로 갈 때는 예약·호텔·객실 정보를 `navigate state`로 함께 넘겨요. 그래서 ④에서 다시 조회하지 않아도 돼요.
+- **예외 흐름:**
+  - 검색 조건 없이 ②나 ③에 직접 들어오면 ① `/reservation`으로 되돌려요.
+  - 체크인/아웃 날짜를 고르지 않으면 다음 단계로 갈 수 없어요.
+  - 예약 가능한 객실이 없거나 검색 API가 실패하면 ②에 안내나 오류 문구를 보여줘요.
+  - 로그인하지 않은 상태로 예약하기를 누르면 "로그인이 필요합니다." 오류를 보여줘요. ⚠️ 로그인 화면으로 자동 이동하지는 않아요.
+  - 예약 생성 API가 실패하면 서버 메시지를 그대로 보여줘요. 예: 그 사이에 재고가 없어진 경우
+  - ④를 새로고침하면 `state`가 없으므로 `GET /api/bookings/me`로 다시 조회해요.
+
+## 4. 결제 (현재: 모의 결제)
+
+```
+예약 완료 ④ 또는 예약 상세 -> 결제하기 -> 결제 모달(결제수단 선택) -> POST /api/payments
+  -> 결제 완료 모달 -> 결제 내역 /mypage/payments (예약 상태 RESERVED)
+```
+- **전제 조건:** 🔒 로그인 필요, 예약 상태가 `PENDING_PAYMENT`
+- **예외 흐름:**
+  - 결제수단을 고르지 않으면 "결제수단을 선택해주세요." 메시지를 보여줘요.
+  - 결제 API가 실패하면 모달 안에 오류 메시지를 보여주고, 다시 시도할 수 있어요.
+  - 모달을 닫거나 Esc를 누르면 결제가 취소되고 예약은 `PENDING_PAYMENT`로 남아요. [5. 결제 대기](#5-결제-대기-예약-다시-결제)에서 다시 결제할 수 있어요.
+- ⚠️ 결제 응답이 오면 화면은 바로 `RESERVED`로 바꿔요. 실제 예약 상태 변경은 서버에서 동기로 처리돼요.
+
+### 4-2. 결제 (3차 목표: 토스 + 결제 분리)
+
+「백엔드 메인 - 결제 분리 흐름」 기준이에요. 사용자 화면에서 달라지는 점만 정리했어요.
+
+```
+결제하기 -> (booking) 결제 시도 생성: 주문번호·금액 -> 토스 결제창(사용자 인증)
+  -> 토스 성공 URL로 복귀(paymentKey·orderId·amount) -> 승인 요청 -> 화면에 "결제 완료"(동기 응답)
+  -> 예약 확정 RESERVED는 SQS 이벤트로 보통 1초 안에 반영
+```
+- **새로 필요한 화면 처리:**
+  - 토스 **성공/실패 리다이렉트 URL** 화면이 필요해요. 쿼리로 `paymentKey`, `orderId`, `amount`를 받아요.
+  - 결제는 완료됐지만 예약이 아직 `PENDING_PAYMENT`인 **"확정 처리 중"** 상태를 보여줘야 해요. 이벤트가 반영될 때까지의 짧은 구간이에요.
+  - 결제 대기 화면에 **만료 시각**(`payment_due_at`, 예약 후 30분)을 보여줘야 해요.
+  - 예약 상태 `PAYMENT_FAILED`, `EXPIRED`의 표시 문구가 필요해요.
+- **예외 흐름:**
+  - 카드 거절이면 예약은 그대로 두고 30분 안에 다시 결제할 수 있어요.
+  - 금액 위변조나 시도 횟수 초과면 `PAYMENT_FAILED`가 되고 재고가 반환돼요.
+  - 승인 응답이 타임아웃되면 결과를 모르는 상태예요. "처리 중"으로 보여주고, 서버가 토스 조회로 결과를 확정해요.
+  - 30분 동안 결제가 없으면 `EXPIRED`가 되고 재고가 반환돼요.
+
+## 5. 결제 대기 예약 다시 결제
+
+```
+마이페이지 사이드바 "결제대기"(개수 뱃지) -> 결제 대기 /mypage/payments/pending
+  -> GET /api/bookings/me (PENDING_PAYMENT만 표시) -> 결제하기 -> 결제 모달 -> 목록에서 제거 -> 결제 완료 모달
+```
+- **전제 조건:** 🔒 로그인 필요
+- **예외 흐름:**
+  - 결제 대기 예약이 없으면 "결제 대기 중인 예약이 없습니다."를 보여줘요.
+  - 조회에 실패하면 "일시적으로 … 잠시 후 다시 시도해주세요."를 보여줘요.
+
+## 6. 내 예약 확인 · 취소
+
+```
+예약 내역 /mypage/reservations (GET /api/bookings/me) -> 예약 상세 /mypage/reservations/:id
+  -> [PENDING_PAYMENT] 결제하기 / 예약 취소
+  -> [RESERVED] 예약 취소 -> 확인 모달 -> PUT /api/bookings/:id -> CANCELLED
+```
+- **전제 조건:** 🔒 로그인 필요, 본인 예약만 볼 수 있어요. 다른 사람의 예약 시설 내역을 조회하면 403이에요.
+- **취소 가능 상태:** `PENDING_PAYMENT`, `RESERVED`만 취소 버튼이 보여요.
+- **예외 흐름:**
+  - 취소 API가 실패하면 모달에 오류 메시지를 보여줘요.
+  - `CANCELLED`, `COMPLETED` 예약은 버튼 없이 조회만 할 수 있어요.
+- ⚠️ 3차: 취소하면 예약은 바로 `CANCELLED`가 되고, 환불은 결제 쪽에서 진행돼요. 환불 결과는 SQS로 돌아와요. "환불 진행 중"과 "환불 완료" 표시가 필요해요.
+
+## 7. 결제 내역
+
+```
+결제 내역 /mypage/payments (GET /api/payments/me) -> 결제 상세 /mypage/payments/:paymentId
+  -> 연결된 예약 상세 /mypage/reservations/:reservationId
+```
+- **전제 조건:** 🔒 로그인 필요
+- **예외 흐름:** 조회에 실패하면 오류 문구를 보여줘요.
+
+## 8. 회원 정보 · 비밀번호 · 탈퇴
+
+```
+회원 정보 /mypage -> GET /api/users/me -> 수정 -> PUT /api/users/me
+비밀번호 변경 /mypage/password -> PATCH /api/auth/password -> 로그아웃 -> /login ("새 비밀번호로 다시 로그인")
+회원 탈퇴 /mypage/withdraw -> DELETE /api/users/me -> /login ("탈퇴가 완료되었습니다")
+```
+- **전제 조건:** 🔒 로그인 필요
+- **예외 흐름:**
+  - 비밀번호 변경이 실패하면(예: 현재 비밀번호 불일치) 서버 메시지를 보여줘요.
+  - 탈퇴하면 회원 정보는 `deleted_user`로 옮겨지고, 자격증명은 삭제돼요.
+
+## 9. 챗봇
+
+```
+모든 고객 화면 우측 위젯 -> 질문 입력 -> POST /api/chat-bots/messages -> 응답 표시
+```
+- **전제 조건:**
+  - 로그인은 선택이에요. 로그인 상태면 토큰을 함께 보내서 대화가 사용자 세션에 이어져요(DynamoDB).
+  - 비로그인 상태로도 질문할 수 있어요.
+- **제한:** IP당 분당 10회 (`@Throttle`)
+- **예외 흐름:**
+  - 요청 제한(429)에 걸리면 "잠시 후 다시" 안내를 보여줘요.
+  - 그 밖의 오류는 오류 메시지로 응답해요.
+- ⚠️ 3차 장애 시나리오: AI 서비스가 내려갔을 때 위젯이 어떻게 보일지 정해야 해요.
+
+## 10. 관리자
+
+```
+/admin 접근 -> AdminGuard: 관리자 토큰 없음 -> POST /api/auth/admin/refresh 시도 -> 실패 시 /admin/login
+관리자 로그인 /admin/login -> POST /api/auth/admin/login -> 원래 가려던 화면(from) 또는 대시보드 /admin
+대시보드 -> 회원 목록 /admin/users -> 회원 상세 /admin/users/:userId
+        -> 호텔 목록 /admin/hotels -> 호텔 상세(통계·객실 목록, 객실 등록) -> 객실 상세(가용성 조회, 수정, 삭제)
+```
+- **전제 조건:** 🛡️ 관리자 계정. 고객 토큰과는 별도의 토큰 저장소(`adminAuth`)를 써요.
+- **예외 흐름:**
+  - 관리자 API가 401을 받으면 한 번만 재발급을 시도해요. 그래도 실패하면 로그인 화면으로 보내요.
+  - 객실을 삭제하면 사진과 날짜별 재고도 함께 삭제돼요.
+- 관리자 로그인은 고객 로그인과 달리 **원래 가려던 화면으로 돌아가요.**
+
+---
+
+## 공통 예외 처리
+
+| 상황 | 처리 | 위치 |
+|---|---|---|
+| **401** 인증 만료 | Refresh Token으로 재발급 후 다시 요청 → 그래도 401이면 `/login`(관리자는 `/admin/login`)으로 이동 | 각 페이지, `adminApi.ts` |
+| **429** 요청 제한 | 실패로 보여주지 않고 자동 재시도 (누적 대기 시간 한도까지) | `gateway.ts` `fetchWithRateLimitRetry` |
+| 5xx · 네트워크 오류 | 화면별 오류 문구 ("일시적으로 … 잠시 후 다시 시도해주세요") | 각 페이지 |
+| 403 | 본인 데이터가 아닐 때 (예: 다른 사람의 예약 시설 내역) | booking API |
+| 잘못된 직접 접근 | 예약 단계 화면에 조건 없이 들어오면 `/reservation`으로 되돌림 | 예약 흐름 화면 |
+
+⚠️ 401만 로그아웃으로 이어지고, 429와 5xx는 로그아웃시키지 않도록 구분되어 있어요(`ApiError.status`). 다만 화면 전체를 감싸는 **Error Boundary와 공통 오류 화면은 없어요.**
+
+## 성능 테스트 시나리오와의 연결
+
+TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 흐름을 연결했어요.
+
+| 시나리오 | 비율 | 사용자 흐름 | API |
+|---|---|---|---|
+| A. 둘러보기 (비회원) | 60% | [2. 호텔 둘러보기](#2-호텔-둘러보기-비회원) | `GET /api/hotels` → `/:hotelId` → `/:hotelId/rooms` → `/rooms/:roomId/availability` |
+| B. 검색 | 15% | [3. ②객실 선택](#3-객실-검색--예약-생성) | `GET /:hotelId/rooms/search` → 객실 상세 |
+| C. 예약과 결제 | 10% | [1. 로그인](#1-회원가입--로그인) → [3](#3-객실-검색--예약-생성) → [4](#4-결제-현재-모의-결제) | 로그인 → 가용성 조회 → `POST /api/bookings` → `POST /api/payments` |
+| D. 내 예약 확인 | 10% | [6](#6-내-예약-확인--취소), [7](#7-결제-내역) | `GET /api/bookings/me` → `GET /api/payments/me` |
+| E. 챗봇 | 5% | [9. 챗봇](#9-챗봇) | `POST /api/chat-bots/messages` → `GET /api/chat-bots/messages` |
+
+⚠️ 실제 프론트의 호텔 목록과 상세는 하드코딩이라 `GET /api/hotels`, `GET /api/hotels/:hotelId`를 호출하지 않아요. 시나리오 A의 API 호출 순서는 실제 사용자 트래픽과 다를 수 있어요.
+
+## 3차 개선 포인트
+
+| # | 내용 | 관련 흐름 |
+|---|---|---|
+| 1 | 호텔 목록·상세 하드코딩(`data/hotels.ts`)을 API 조회로 전환 | 2, 성능 A |
+| 2 | 토스 결제창, 성공/실패 URL, "확정 처리 중"·만료 시각·`PAYMENT_FAILED`/`EXPIRED` 표시 | 4-2, 5 |
+| 3 | 취소 후 "환불 진행 중 / 완료" 표시 | 6 |
+| 4 | 로그인 후 원래 화면으로 복귀, 예약하기에서 비로그인이면 로그인 화면으로 이동 | 1, 3 |
+| 5 | Error Boundary와 공통 오류·점검 화면 (Backend·AI 서비스 장애 대응) | 공통, 9 |
+| 6 | 공지 화면 구현 여부 (현재 placeholder, 2차 설계의 `notices`) | 화면 지도 |
+| 7 | 이용·환불 규정 하드코딩을 데이터로 관리할지 검토 (2차 설계의 `policies`) | 2 |
