@@ -8,8 +8,8 @@
 ## 단계별 환경
 | 단계 | 환경 | 배포 대상 | 배포 방식 |
 |------|------|-----------|-----------|
-| 1 | 온프레미스 VM (kubeadm 멀티노드) | {{develop}} | {{GitHub Actions → ...}} |
-| 2 | AWS 3Tier (EC2 + kubeadm) | {{main}} | {{GitHub Actions → ...}} |
+| 1 | 온프레미스 VM (kubeadm 멀티노드) | {{develop}} | {{GitHub Actions → Gitlab → Gitlab Container Registry → Service}} |
+| 2 | AWS 3Tier (EC2 + kubeadm) | {{main}} | {{GitHub Actions → Gitlab + ArgoCD → ECR → EKS + GitOps}} |
 | 3 | AWS EKS/ECS (Terraform) | {{main}} | {{GitHub Actions + Terraform}} |
 
 ## 네트워크 구조
