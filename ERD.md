@@ -1,7 +1,7 @@
 # ERD
 
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
-> **근거:** 2차 Repository `develop`(4a944e8)의 TypeORM Entity 13개 + DynamoDB 2개, 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14)
+> **근거:** 2차 Repository의 TypeORM Entity 13개 + DynamoDB 2개(`develop` 4a944e8에서 분석, 2차 최종 커밋 `c6356bd`와 앱 코드 동일), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
 > **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08
 
