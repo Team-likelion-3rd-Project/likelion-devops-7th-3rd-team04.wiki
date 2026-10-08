@@ -17,7 +17,7 @@
 9. [FK · Index](#fk--index)
 10. [마이그레이션](#마이그레이션)
 11. [2차 설계(ver4) → 구현 → 3차 변화](#2차-설계ver4--구현--3차-변화)
-12. [확인 필요 · 후보](#확인-필요--후보)
+12. [결정 사항 · 확인 필요 · 후보](#결정-사항--확인-필요--후보)
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
     H["hotel-service<br/>hotels · rooms · room_images<br/>facilities · room_availabilities"]
     B["booking-service<br/>reservations · reservation_facilities<br/>🆕 payment_attempts · 🆕 payment_result_inbox"]
   end
-  subgraph PAY["결제 DB (분리: 온프레미스 별도 VM / AWS 별도 RDS)"]
+  subgraph PAY["결제 DB (온프레미스: 메인 DB VM에 별도 DB / AWS: 별도 RDS)"]
     P["payment-service<br/>✏️ payments · 🆕 payment_outbox<br/>🆕 pg_webhook_inbox"]
   end
   subgraph NOSQL["DynamoDB"]
@@ -242,7 +242,7 @@ erDiagram
     int approved_reservation_id UK "🆕 생성 컬럼, uk_approved_reservation"
     char refund_idempotency_key UK "🆕 NULL 가능"
     json raw_response "🆕 PG 응답 원본"
-    datetime paid_at "승인 시각, 설계 문서의 approved_at"
+    datetime paid_at "승인 시각 (기존 이름 유지)"
     datetime refunded_at "🆕 NULL 가능"
     datetime createdAt
     datetime updatedAt
@@ -529,13 +529,15 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 챗봇 기록 | `chat_log` (MariaDB) | DynamoDB 2개 테이블 | 유지 (변경 여부는 미정) |
 | 스키마 관리 | - | `synchronize: true` | Flyway |
 
-## 확인 필요 · 후보
+## 결정 사항 · 확인 필요 · 후보
 
-**확인 필요**
+**결정 사항 (2026-10-08)**
+- 승인 시각 컬럼은 기존 `paid_at`을 유지합니다. 설계 문서의 `approved_at`과 같은 의미입니다.
+- 온프레미스 결제 DB는 **메인 DB VM**에 둡니다. 같은 MariaDB 안에 별도 DB로 분리하고, AWS에서는 별도 RDS로 분리합니다.
+
+**확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
 - [ ] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조. M2 Flyway baseline 작업에서 진행
-- [ ] `payments`의 승인 시각 컬럼 이름: 기존 `paid_at`을 유지할지, 설계 문서처럼 `approved_at`으로 바꿀지
 - [ ] `uk_approved_reservation`에 포함할 상태 범위 (위 예시는 승인 이후 상태 4개)
-- [ ] 온프레미스 결제 DB 위치: 결제 VM 안에 따로 둘지, 메인 DB VM에 스키마만 분리할지
 - [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
 
 **후보 (3차 범위 미정)**
