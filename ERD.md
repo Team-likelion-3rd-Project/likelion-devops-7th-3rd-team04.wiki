@@ -1,18 +1,38 @@
 # ERD
 
-> 기준: 2차 Repository `develop` (4a944e8)의 TypeORM Entity 13개 + DynamoDB 2개 · 작성 2026-10-08 · 관련 Issue #13 (LDP-11)
-> 컬럼 이름은 **코드 기준 실제 이름**입니다. 운영 DB `SHOW CREATE TABLE`로 최종 확인이 필요합니다.
-> 🆕 = 3차 신규 제안 · ✏️ = 변경 제안 (팀 리뷰 전 초안)
+> **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
+> **근거:** 2차 Repository `develop`(4a944e8)의 TypeORM Entity 13개 + DynamoDB 2개, 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14)
+> **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08
+
+## 목차
+1. [설계 원칙](#설계-원칙)
+2. [전체 구성](#전체-구성)
+3. [메인 DB ERD](#메인-db-erd)
+4. [결제 DB ERD](#결제-db-erd)
+5. [DynamoDB · Redis](#dynamodb--redis)
+6. [상태 모델](#상태-모델)
+7. [결제 흐름과 테이블](#결제-흐름과-테이블)
+8. [테이블 정의](#테이블-정의)
+9. [FK · Index](#fk--index)
+10. [마이그레이션](#마이그레이션)
+11. [2차 설계(ver4) → 구현 → 3차 변화](#2차-설계ver4--구현--3차-변화)
+12. [확인 필요 · 후보](#확인-필요--후보)
+
+---
 
 ## 설계 원칙
 
-1. **FK는 같은 서비스가 가진 테이블끼리만 겁니다.** 서비스 경계를 넘는 참조(`user_id`, `room_id` 등)는 FK 없이 정수 컬럼으로만 저장하고, 정합성은 gRPC 검증과 점검 쿼리로 확인합니다. 나중에 서비스별로 DB를 쪼개도 깨지지 않게 하기 위함입니다.
+1. **FK는 같은 서비스가 가진 테이블끼리만 겁니다.**
+   - 서비스 경계를 넘는 참조(`user_id`, `room_id`, `reservation_id`(결제 쪽))는 FK 없이 정수 컬럼으로만 저장합니다.
+   - 정합성은 gRPC/PrivateLink 호출 시 검증, 그리고 대사 배치로 지킵니다.
+   - 이렇게 해야 결제 DB처럼 서비스별로 DB를 쪼개도 깨지지 않습니다.
 2. **스냅샷:** 예약 시점의 값(`hotel_id`, `total_amount`, `facility_name`)은 복사해서 저장합니다. 원본이 바뀌어도 지난 예약은 바뀌지 않습니다.
-3. **자격증명과 프로필 분리:** 비밀번호는 auth-service(`credentials`, `admin_credentials`), 이름·이메일은 user-service(`users`, `admins`)가 가집니다.
+3. **자격증명과 프로필 분리:** 비밀번호 해시는 auth-service(`credentials`, `admin_credentials`), 이름·이메일은 user-service(`users`, `admins`)가 가집니다.
+4. **상태는 조건부 UPDATE로만 바꿉니다.** 예: `WHERE status IN (...)`. 웹훅, 이벤트, 대사 배치가 같은 건을 동시에 처리해도 한 번만 반영됩니다.
+5. **멱등성은 DB의 UNIQUE 제약으로 보장합니다.** 멱등 키, `event_id`, `pg_event_key`에 UNIQUE를 겁니다. 같은 요청이나 메시지가 두 번 와도 결과는 한 번만 생깁니다.
 
-## ERD (개념)
-
-### 전체 구성
+## 전체 구성
 
 ```mermaid
 flowchart LR
@@ -20,23 +40,35 @@ flowchart LR
     U["user-service<br/>users · deleted_user · admins"]
     A["auth-service<br/>credentials · admin_credentials"]
     H["hotel-service<br/>hotels · rooms · room_images<br/>facilities · room_availabilities"]
-    B["booking-service<br/>reservations · reservation_facilities<br/>🆕 payment_result_inbox"]
+    B["booking-service<br/>reservations · reservation_facilities<br/>🆕 payment_attempts · 🆕 payment_result_inbox"]
   end
-  subgraph PAY["결제 DB (분리 목표: 별도 RDS)"]
-    P["payment-service<br/>payments · 🆕 payment_events"]
+  subgraph PAY["결제 DB (분리: 온프레미스 별도 VM / AWS 별도 RDS)"]
+    P["payment-service<br/>✏️ payments · 🆕 payment_outbox<br/>🆕 pg_webhook_inbox"]
   end
   subgraph NOSQL["DynamoDB"]
     C["chat-bot-service<br/>ChatSessions · ChatMessages"]
   end
   R[("Redis<br/>Refresh Token")]
-  B -- "결제 요청 (Private 엔드포인트)" --> P
-  P -- "결제 결과 (SQS)" --> B
+  Q[["결제결과 큐<br/>SQS FIFO"]]
+  W[["웹훅 큐<br/>SQS Standard"]]
+  T(("토스"))
+
+  B -- "결제·환불 요청<br/>PrivateLink (단방향)" --> P
+  P -- "결과 이벤트 (Outbox)" --> Q
+  Q -- "polling" --> B
+  P -- "승인·취소·조회 API" --> T
+  T -- "웹훅 → WAF → API GW → Lambda" --> W
+  W -- "polling" --> P
   A --- R
 ```
 
-### 메인 DB
+- **메인 → 결제 요청**은 PrivateLink를 통한 **단방향** 동기 호출입니다.
+- **결과(승인·실패·환불)**는 **SQS로만** 메인에 돌아옵니다.
+- 예약 상태(`reservations.status`)는 **결과 이벤트 경로로만** 바뀝니다.
 
-실선 = FK(추천) · 점선 = 참조만 (FK 없음)
+## 메인 DB ERD
+
+**선 표시:** 실선 = FK · 점선 = 참조만 (FK 없음)
 
 ```mermaid
 erDiagram
@@ -52,7 +84,7 @@ erDiagram
   }
   deleted_user {
     int id PK
-    int original_id "users.id 값"
+    int original_id "탈퇴 전 users.id"
     varchar email
     varchar name
     varchar phone_number
@@ -107,7 +139,7 @@ erDiagram
     int imageId PK
     int room_id FK
     varchar mime_type
-    longtext image_base64 "개선 대상: S3로 이전"
+    longtext image_base64 "개선 후보: S3 이전"
     int sort_order "0 = 대표 사진"
     datetime createdAt
   }
@@ -115,7 +147,7 @@ erDiagram
     int facilityId PK
     int hotel_id FK
     varchar name
-    int price
+    int price "1인 1회"
     datetime createdAt
     datetime updatedAt
   }
@@ -134,7 +166,8 @@ erDiagram
     date check_out_date
     int guest_count
     int total_amount "스냅샷"
-    enum status "PENDING_PAYMENT / RESERVED / CANCELLED / COMPLETED"
+    enum status "✏️ PAYMENT_FAILED, EXPIRED 추가"
+    datetime payment_due_at "🆕 생성 + 30분"
     datetime createdAt
     datetime updatedAt
   }
@@ -148,13 +181,25 @@ erDiagram
     datetime createdAt
     datetime updatedAt
   }
-  payment_result_inbox {
-    int inbox_id PK "🆕"
-    varchar event_id UK "결제 이벤트 ID, 중복 수신 방지"
+  payment_attempts {
+    bigint attempt_id PK "🆕"
     int reservation_id FK
+    char idempotency_key UK "UUID, PrivateLink 헤더"
+    varchar pg_order_id UK "시도별 토스 주문번호"
+    int amount "브라우저 금액과 비교"
+    enum status "REQUESTED / SUCCEEDED / FAILED"
+    varchar failure_reason "NULL 가능"
+    datetime created_at
+    datetime updated_at
+  }
+  payment_result_inbox {
+    bigint inbox_id PK "🆕"
+    char event_id UK "결제 outbox의 event_id"
+    enum event_type "PAYMENT_APPROVED 등 4종"
+    int reservation_id FK
+    bigint attempt_id FK "NULL 가능, 환불 이벤트는 없음"
     int payment_id "결제 DB, FK 없음"
-    varchar result "APPROVED / FAILED / REFUNDED"
-    text payload "SQS 메시지 원본"
+    json payload "SQS 메시지 원본"
     datetime received_at
     datetime processed_at "NULL = 미처리"
   }
@@ -164,7 +209,9 @@ erDiagram
   rooms ||--o{ room_images : "CASCADE"
   rooms ||--o{ room_availabilities : "CASCADE"
   reservations ||--o{ reservation_facilities : "RESTRICT"
+  reservations ||--o{ payment_attempts : "RESTRICT"
   reservations ||--o{ payment_result_inbox : "RESTRICT"
+  payment_attempts |o--o{ payment_result_inbox : "RESTRICT"
 
   users ||..o| credentials : "참조"
   admins ||..o| admin_credentials : "참조"
@@ -174,45 +221,182 @@ erDiagram
   users ||..o| deleted_user : "탈퇴 시 복사"
 ```
 
-### 결제 DB (분리 목표)
+## 결제 DB ERD
+
+결제 DB는 메인 DB와 물리적으로 분리됩니다. `reservation_id`와 `user_id`는 **메인 DB 값을 담은 정수 컬럼**이고, FK가 없습니다.
 
 ```mermaid
 erDiagram
   payments {
     int paymentId PK
-    int reservation_id UK "✏️ UNIQUE 제안, 메인 DB 참조(FK 없음)"
-    int user_id "메인 DB 참조(FK 없음)"
+    int reservation_id "메인 DB 참조, FK 없음"
+    int user_id "메인 DB 참조, FK 없음"
+    char idempotency_key UK "🆕 메인이 보낸 멱등 키"
+    varchar pg_order_id "🆕 토스 주문번호"
     enum provider "🆕 MOCK / TOSS"
-    varchar payment_key UK "✏️ UNIQUE 제안"
-    varchar approval_number
+    varchar payment_key UK "✏️ 토스 paymentKey, 승인 전 NULL"
+    varchar approval_number "NULL 가능"
     int amount
     varchar payment_method
-    enum status "paid / refunded + ✏️ pending / failed / refund_failed"
-    text raw_response "🆕 PG 응답 원본(JSON)"
-    datetime paid_at
+    enum status "✏️ 대문자 7종"
+    int approved_reservation_id UK "🆕 생성 컬럼, uk_approved_reservation"
+    char refund_idempotency_key UK "🆕 NULL 가능"
+    json raw_response "🆕 PG 응답 원본"
+    datetime paid_at "승인 시각, 설계 문서의 approved_at"
+    datetime refunded_at "🆕 NULL 가능"
     datetime createdAt
     datetime updatedAt
   }
-  payment_events {
-    int event_id PK "🆕"
+  payment_outbox {
+    char event_id PK "🆕 UUID, SQS 중복 제거 ID"
+    varchar event_type "PAYMENT_APPROVED 등 4종"
+    int reservation_id "FIFO 그룹 ID"
     int payment_id FK
-    varchar event_type "APPROVED / CANCELED / SQS_PUBLISHED"
-    text payload "받거나 보낸 데이터 원본"
-    datetime received_at
+    json payload
+    datetime created_at
+    datetime published_at "NULL = 미발행"
   }
-  payments ||--o{ payment_events : "RESTRICT"
+  pg_webhook_inbox {
+    bigint inbox_id PK "🆕"
+    varchar pg_event_key UK "웹훅 추적 ID"
+    varchar event_type
+    json headers
+    json body "원본 본문"
+    datetime received_at
+    datetime processed_at "NULL = 미처리"
+  }
+  payments ||--o{ payment_outbox : "RESTRICT"
 ```
 
-### DynamoDB · Redis
+`pg_webhook_inbox`에는 FK가 없습니다. 우리 DB에 없는 결제에 대한 웹훅(가짜 웹훅 포함)도 일단 기록한 뒤, 토스 조회로 재확인해서 처리하기 때문입니다.
+
+## DynamoDB · Redis
 
 | 저장소 | 테이블 / 키 | 구조 |
 |---|---|---|
 | DynamoDB | `ChatSessions` | PK `sessionId`, GSI `userId-index`(회원별 세션 조회), `createdAt`·`updatedAt`(ISO 문자열) |
-| DynamoDB | `ChatMessages` | PK `sessionId`, SK `messageId` = `{createdAt}#{UUID}` (시간순 정렬), `role`(USER / ASSISTANT), `content` |
+| DynamoDB | `ChatMessages` | PK `sessionId`, SK `messageId` = `{createdAt}#{UUID}`(시간순 정렬), `role`(USER / ASSISTANT), `content` |
 | Redis | `refresh:{user\|admin}:{id}` | Refresh Token |
-| Redis | `refresh:issuedAt:{type}:{id}` · `refresh:grace:{type}:{id}` | 발급 시각, 토큰 교체 직후 유예 토큰 |
+| Redis | `refresh:issuedAt:{type}:{id}` | Refresh Token 발급 시각 |
+| Redis | `refresh:grace:{type}:{id}` | 토큰 교체 직후의 유예 토큰 |
 
-## 테이블
+## 상태 모델
+
+### 예약 `reservations.status`
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING_PAYMENT: 예약 생성 (재고 잡힘, due = +30분)
+  PENDING_PAYMENT --> RESERVED: PAYMENT_APPROVED 이벤트
+  PENDING_PAYMENT --> PAYMENT_FAILED: 재시도 불가 실패 (재고 반환)
+  PENDING_PAYMENT --> EXPIRED: 30분 경과 + 결제 서버 확인 (재고 반환)
+  RESERVED --> CANCELLED: 사용자 취소 (재고 반환, 환불 요청)
+  RESERVED --> COMPLETED: 체크아웃
+```
+
+| 상태 | 의미 | 재고 |
+|---|---|---|
+| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 만료 전까지 재시도 가능 | 잡힘 |
+| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 |
+| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조 감지, 최대 시도 횟수 초과) | 반환 |
+| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 |
+| `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 |
+| `COMPLETED` | 체크아웃 완료 | - |
+
+일반적인 카드 거절은 예약을 그대로 두고, `payment_attempts`의 해당 시도만 `FAILED`로 남깁니다.
+
+### 결제 `payments.status`
+
+```mermaid
+stateDiagram-v2
+  [*] --> PROCESSING: 승인 요청 접수
+  PROCESSING --> APPROVED: 토스 승인
+  PROCESSING --> FAILED: 토스 거절
+  PROCESSING --> UNKNOWN: 타임아웃
+  UNKNOWN --> APPROVED: 토스 조회
+  UNKNOWN --> FAILED: 토스 조회
+  APPROVED --> REFUND_REQUESTED: 환불 요청
+  REFUND_REQUESTED --> REFUNDED: 토스 취소 성공
+  REFUND_REQUESTED --> REFUND_FAILED: 실패 (대사 배치 재시도·알람)
+  REFUND_FAILED --> REFUNDED: 재시도 성공
+```
+
+| 2차 값 | 3차 값 |
+|---|---|
+| `paid` | `APPROVED` |
+| `refunded` | `REFUNDED` |
+| - | 🆕 `PROCESSING`, `FAILED`, `UNKNOWN`, `REFUND_REQUESTED`, `REFUND_FAILED` |
+
+### 결제 시도 `payment_attempts.status`
+`REQUESTED` → `SUCCEEDED` 또는 `FAILED`
+
+## 결제 흐름과 테이블
+
+### 정상 승인
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant F as 프론트
+  participant B as booking (메인 DB)
+  participant P as payment (결제 DB)
+  participant T as 토스
+  participant Q as 결제결과 큐 (FIFO)
+  F->>B: 예약 요청
+  B->>B: reservations INSERT (PENDING_PAYMENT, payment_due_at)
+  F->>B: 결제하기
+  B->>B: payment_due_at 확인, payment_attempts INSERT (멱등 키, pg_order_id, amount)
+  B-->>F: 주문번호, 금액
+  F->>T: 토스 결제창 (사용자 인증)
+  T-->>F: 성공 URL (paymentKey, orderId, amount)
+  F->>B: 승인 요청
+  B->>B: orderId로 시도 조회, 금액 비교 (다르면 거절)
+  B->>P: 승인 요청 (PrivateLink, 헤더 멱등 키)
+  P->>P: payments INSERT PROCESSING (idempotency_key UNIQUE)
+  P->>T: 승인 API (멱등 키)
+  T-->>P: 승인 결과 (타임아웃이면 UNKNOWN)
+  P->>P: 한 트랜잭션: APPROVED (조건부) + payment_outbox INSERT
+  P-->>B: 동기 응답 (화면에 결제 완료 표시)
+  P->>Q: Outbox 발행기 (SKIP LOCKED), 그룹 = 예약 ID, 중복 제거 = event_id
+  P->>P: payment_outbox.published_at 기록
+  Q->>B: polling
+  B->>B: 한 트랜잭션: payment_result_inbox INSERT (event_id UNIQUE) + RESERVED (조건부) + 시도 SUCCEEDED
+```
+
+사용자는 동기 응답으로 "결제 완료"를 먼저 보고, 예약 확정(`RESERVED`)은 이벤트 경로로 보통 1초 안에 반영됩니다.
+
+### 이벤트별 메인 처리
+
+| `payment_result_inbox.event_type` | `reservations` | `payment_attempts` |
+|---|---|---|
+| `PAYMENT_APPROVED` | `PENDING_PAYMENT` → `RESERVED` | `SUCCEEDED` |
+| `PAYMENT_FAILED` (재시도 가능) | 그대로 | `FAILED` |
+| `PAYMENT_FAILED` (재시도 불가) | `PENDING_PAYMENT` → `PAYMENT_FAILED`, 재고 반환 | `FAILED` |
+| `PAYMENT_REFUNDED` | 이미 `CANCELLED`. 환불 완료만 기록 | - |
+| `PAYMENT_REFUND_FAILED` | 알람 (결제 쪽 대사 배치가 재시도) | - |
+
+### 테이블이 쓰이는 곳
+
+| 장면 | 테이블 | 막아 주는 것 |
+|---|---|---|
+| 메인이 승인 요청을 재시도 | `payments.idempotency_key` UNIQUE | 결제가 1건만 생성됨 |
+| 같은 예약에 승인 결제 2건 | `payments.approved_reservation_id` UNIQUE | 두 번째 건은 실패 → 즉시 토스 취소, 알람 |
+| 브라우저 금액 조작 | `payment_attempts.amount` 비교 | 승인 요청 거절 |
+| 상태 변경 후 이벤트 유실 | `payment_outbox` (같은 트랜잭션) | 반드시 발행됨 |
+| 이벤트 중복 수신 | `payment_result_inbox.event_id` UNIQUE | 1번만 반영됨 |
+| 웹훅 중복·가짜 웹훅 | `pg_webhook_inbox.pg_event_key` UNIQUE + 토스 조회 재확인 | 1번만 반영, 가짜는 반영 안 됨 |
+| 환불 요청 재시도 | `payments.refund_idempotency_key` UNIQUE | 환불 1번 |
+| 결제 없이 30분 경과 | `reservations(status, payment_due_at)` 조회 → 결제 서버 확인 | `EXPIRED`, 재고 반환 |
+
+### 환불 (요청은 PrivateLink, 결과는 SQS)
+1. 사용자 취소 → booking: `RESERVED` → `CANCELLED` (조건부), 재고 반환
+2. booking → 결제: PrivateLink로 요청 (환불용 멱등 키)
+3. 결제: `APPROVED` → `REFUND_REQUESTED` (조건부)
+4. 결제 → 토스 취소 API (멱등 키)
+5. 한 트랜잭션: `REFUNDED`(또는 `REFUND_FAILED`) + `payment_outbox`
+6. 결제결과 큐 → booking `payment_result_inbox`
+
+## 테이블 정의
 
 ### 회원·인증 (user-service / auth-service)
 
@@ -229,93 +413,134 @@ erDiagram
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
 | `hotels` | `hotelId` | - | |
-| `rooms` | `roomId` | `hotel_id` → hotels **(FK 추천)** | |
-| `room_images` | `imageId` | `room_id` → rooms **(FK 추천)** | 이미지를 base64로 `longtext`에 저장 → DB 비대화. S3 이전 검토 |
-| `facilities` | `facilityId` | `hotel_id` → hotels **(FK 추천)** | 1인 1회 요금 |
-| `room_availabilities` | (`room_id`, `date`) 복합 PK | `room_id` → rooms **(FK 추천)** | 날짜별 재고. 예약으로 막힌 날과 관리자가 닫은 날을 구분할 수 없음(알려진 한계) |
+| `rooms` | `roomId` | `hotel_id` → hotels (FK) | |
+| `room_images` | `imageId` | `room_id` → rooms (FK) | 이미지를 base64로 `longtext`에 저장 → DB가 커짐. S3 이전 후보 |
+| `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
+| `room_availabilities` | (`room_id`, `date`) 복합 PK | `room_id` → rooms (FK) | 날짜별 재고와 요금 |
 
 ### 예약 (booking-service)
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| `reservations` | `reservationId` | `user_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷 |
-| `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations **(FK 추천)**, `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
-| 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations **(FK 추천)** | SQS로 받은 결제 결과 기록. `event_id` UNIQUE로 같은 메시지를 두 번 처리하지 않음 |
+| ✏️ `reservations` | `reservationId` | `user_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가 |
+| `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations (FK), `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
+| 🆕 `payment_attempts` | `attempt_id` | `reservation_id` → reservations (FK) | 결제 시도별 기록. 시도마다 새 `pg_order_id`를 써서 재시도해도 토스 주문번호가 충돌하지 않음 |
+| 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations (FK), `attempt_id` → payment_attempts (FK) | SQS로 받은 결과 기록. `event_id` UNIQUE |
 
-### 결제 (payment-service · 분리 대상)
+### 결제 (payment-service · 결제 DB)
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| `payments` | `paymentId` | `reservation_id`, `user_id` (FK 없음, 다른 DB) | ✏️ `reservation_id`·`payment_key` UNIQUE, `provider`·`raw_response` 추가, `status` 확장 제안 |
-| 🆕 `payment_events` | `event_id` | `payment_id` → payments **(FK 추천)** | PG 웹훅 이력 + SQS 발행 기록(Outbox) |
+| ✏️ `payments` | `paymentId` | `reservation_id`, `user_id` (FK 없음, 다른 DB) | 멱등 키, 상태 7종, 승인 건 UNIQUE, PG 응답 원본 |
+| 🆕 `payment_outbox` | `event_id` | `payment_id` → payments (FK) | 상태 변경과 같은 트랜잭션에서 INSERT. 발행기가 `FOR UPDATE SKIP LOCKED`로 가져가서 보낸 뒤 `published_at`을 기록 |
+| 🆕 `pg_webhook_inbox` | `inbox_id` | 없음 | 웹훅 원본 기록. `pg_event_key` UNIQUE |
 
-### 결제 연동 흐름
-
-```mermaid
-sequenceDiagram
-  participant B as booking-service (메인 DB)
-  participant P as payment-service (결제 DB)
-  participant Q as SQS
-  B->>P: 결제 요청 (Private 엔드포인트)
-  P->>P: payments 저장, payment_events 기록
-  P->>Q: 결제 결과 발행 (event_id 포함)
-  P->>P: payment_events에 SQS_PUBLISHED 기록
-  Q->>B: 결제 결과 수신
-  B->>B: payment_result_inbox 저장 (event_id 중복이면 무시)
-  B->>B: reservations.status 변경 (RESERVED 등)
+**승인 건 UNIQUE (`uk_approved_reservation`) 예시 (MariaDB 10.5)**
+```sql
+ALTER TABLE payments
+  ADD COLUMN approved_reservation_id INT AS (
+    IF(status IN ('APPROVED','REFUND_REQUESTED','REFUND_FAILED','REFUNDED'), reservation_id, NULL)
+  ) PERSISTENT,
+  ADD UNIQUE KEY uk_approved_reservation (approved_reservation_id);
 ```
+- 실패한 결제(`FAILED`)는 NULL이 되어 여러 건이 허용됩니다.
+- 승인된 결제만 예약당 1건으로 제한됩니다.
 
-> 메인 → 결제 방향(환불·취소)도 SQS를 쓰는지는 **확인 필요**입니다.
+## FK · Index
 
-## FK · Index 설계안
+### FK (같은 서비스 안에서만)
 
-| # | 자식 → 부모 | ON DELETE | 이유 |
-|---|---|---|---|
-| 1 | `rooms.hotel_id` → `hotels.hotelId` | RESTRICT | 객실이 남은 호텔은 삭제 불가 |
-| 2 | `facilities.hotel_id` → `hotels.hotelId` | RESTRICT | 시설이 남은 호텔은 삭제 불가 |
-| 3 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 |
-| 4 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 |
-| 5 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 |
-| 6 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 |
-| 7 | `payment_events.payment_id` → `payments.paymentId` | RESTRICT | 결제 이력 보존 |
+| # | DB | 자식 → 부모 | ON DELETE | 이유 |
+|---|---|---|---|---|
+| 1 | 메인 | `rooms.hotel_id` → `hotels.hotelId` | RESTRICT | 객실이 남은 호텔은 삭제 불가 |
+| 2 | 메인 | `facilities.hotel_id` → `hotels.hotelId` | RESTRICT | 시설이 남은 호텔은 삭제 불가 |
+| 3 | 메인 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) |
+| 4 | 메인 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 |
+| 5 | 메인 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 |
+| 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 |
+| 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 |
+| 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) |
+| 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 |
 
-FK 없이 Index만 두는 참조 (서비스 경계를 넘음):
+FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
-| 컬럼 | Index |
-|---|---|
-| `reservations.user_id` | 일반 Index (내 예약 조회) |
-| `reservations.room_id`, `check_in_date` | 복합 Index (객실별 기간 조회) |
-| `payments.reservation_id` | UNIQUE (예약 1건 = 결제 1건) |
-| `payments.payment_key` | UNIQUE (PG 결제 식별자 중복 방지) |
-| `payments.user_id` | 일반 Index |
+### Index
 
-> ⚠️ 현재는 `synchronize: true`라서, Entity에 선언되지 않은 FK는 서비스가 시작될 때 TypeORM이 **삭제합니다**. FK와 Index는 아래 Flyway 전환 이후에 적용합니다.
+| 테이블 | Index | 용도 |
+|---|---|---|
+| `reservations` | (`user_id`) | 내 예약 조회 |
+| `reservations` | (`room_id`, `check_in_date`) | 객실별 기간 조회 |
+| `reservations` | 🆕 (`status`, `payment_due_at`) | 결제 대기 만료 배치 |
+| `payment_attempts` | UNIQUE (`idempotency_key`), UNIQUE (`pg_order_id`) | 멱등, 주문번호로 시도 조회 |
+| `payment_result_inbox` | UNIQUE (`event_id`) | 이벤트 중복 방지 |
+| `payments` | UNIQUE (`idempotency_key`), UNIQUE (`payment_key`), UNIQUE (`refund_idempotency_key`) | 멱등, PG 식별자 중복 방지 |
+| `payments` | UNIQUE `uk_approved_reservation` | 예약당 승인 결제 1건 |
+| `payments` | (`reservation_id`), (`user_id`) | 예약별·회원별 조회 |
+| `payments` | (`status`, `updatedAt`) | 대사 배치 (오래된 `PROCESSING`·`UNKNOWN`·`REFUND_*`) |
+| `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
+| `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
+
+> ⚠️ 2차 코드는 `synchronize: true`입니다. TypeORM이 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 반드시 Flyway 전환(`synchronize: false`) 이후에 적용합니다.
 
 ## 마이그레이션
 
-**현재:** 5개 서비스 모두 TypeORM `synchronize: true`, `logging: true` (주석에는 "Dev에서만"이라고 적혀 있지만 환경 구분 없이 운영에도 적용됨). Migration 기록이 없습니다.
+**현재:** 5개 서비스 모두 TypeORM `synchronize: true`, `logging: true`입니다. 주석에는 "Dev에서만"이라고 적혀 있지만 환경 구분 없이 운영에도 적용됩니다. 마이그레이션 기록은 없습니다.
 
-**목표:** Flyway 기반 마이그레이션. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
+**목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
 
 | 순서 | 단계 | 내용 |
 |---|---|---|
-| 0 | 고아 데이터 점검 | FK를 걸 관계마다 `LEFT JOIN ... WHERE 부모 IS NULL`로 깨진 데이터가 있는지 확인 |
-| 1 | db-migration (ArgoCD PreSync) | Flyway로 스키마를 먼저 적용. 실패하면 배포를 중단 |
+| 0 | 사전 점검 | 고아 데이터(`LEFT JOIN ... WHERE 부모 IS NULL`)와 UNIQUE 대상 중복값 확인 |
+| 1 | db-migration (ArgoCD PreSync) | Flyway로 스키마를 먼저 적용. 실패하면 배포 중단 |
 | 2 | db-seed (dev 전용) | 기존 `seed.ts`로 샘플 데이터 입력 (여러 번 실행해도 결과가 같게) |
 | 3 | 서비스 배포 | `synchronize: false` |
 
+**메인 DB**
 | 버전 | 내용 |
-|------|------|
-| V1 | 현재 운영 스키마 기준선 (`flyway baseline`) |
-| V2 | FK 1~5 + Index 추가 (메인 DB) |
-| V3 | `payment_result_inbox` 생성 (메인 DB) |
-| (결제 DB) V1 · V2 | 기준선 / `payments` 컬럼 추가·UNIQUE + `payment_events` 생성 |
+|---|---|
+| V1 | 현재 스키마 기준선 (`flyway baseline`) |
+| V2 | FK 1~5 + 기존 테이블 Index |
+| V3 | `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
+| V4 | `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
+| V5 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 |
 
-> 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`)을 써야 합니다.
+**결제 DB**
+| 버전 | 내용 |
+|---|---|
+| V1 | `payments` 생성 (2차 구조) + 메인 DB에서 데이터 이전 |
+| V2 | `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
+| V3 | `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
 
-## 알려진 개선 과제
+> 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`, `reservations(reservationId)`)을 써야 합니다.
 
-- 모든 서비스가 같은 DB(`hotel_service`)를 같은 root 계정으로 사용 → 서비스별 계정 분리
-- `@Index` 0건, 컬럼 이름 snake_case / camelCase 혼용
-- `room_images` base64 저장 → S3 이전 검토
-- `room_availabilities.is_available`가 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함
+## 2차 설계(ver4) → 구현 → 3차 변화
+
+| 항목 | 2차 설계 ver4 (2026-08-18) | 2차 구현 | 3차 |
+|---|---|---|---|
+| 비밀번호 | `users`·`admins` 안에 저장 | `credentials`·`admin_credentials`로 분리 | 유지 |
+| ID 타입 | `users.id`, `user_id`가 varchar | int 자동 증가 | 유지 |
+| 호텔 | `hotel_info` (레스토랑·영업시간 포함) | `hotels` (레스토랑·영업시간 없음) | 유지 (레스토랑은 후보) |
+| 객실 | `rooms.check_status` | 없음 | 유지 |
+| 날짜별 재고 | `reservation_available` | `room_availabilities` | FK 추가 |
+| 부대시설 신청 | `reservations.pool_access`·`lounge_access` | `reservation_facilities` (스냅샷) | FK 추가 |
+| 예약 상태 | reserved, cancelled | + PENDING_PAYMENT, COMPLETED | + PAYMENT_FAILED, EXPIRED |
+| 결제 | 메인 DB, FK 있음 | 메인 DB, FK 없음 | **결제 DB로 분리**, 멱등·Outbox·Inbox |
+| FK | 관계마다 FK | 0건 (MSA 전환 때 제거) | 같은 서비스 안에서만 9개 |
+| 챗봇 기록 | `chat_log` (MariaDB) | DynamoDB 2개 테이블 | 유지 (변경 여부는 미정) |
+| 스키마 관리 | - | `synchronize: true` | Flyway |
+
+## 확인 필요 · 후보
+
+**확인 필요**
+- [ ] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조. M2 Flyway baseline 작업에서 진행
+- [ ] `payments`의 승인 시각 컬럼 이름: 기존 `paid_at`을 유지할지, 설계 문서처럼 `approved_at`으로 바꿀지
+- [ ] `uk_approved_reservation`에 포함할 상태 범위 (위 예시는 승인 이후 상태 4개)
+- [ ] 온프레미스 결제 DB 위치: 결제 VM 안에 따로 둘지, 메인 DB VM에 스키마만 분리할지
+- [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
+
+**후보 (3차 범위 미정)**
+- `notices` (공지사항, F23·F24): 2차 설계에는 있었지만 구현되지 않음. 프론트 공지 화면은 빈 placeholder
+- `policies` (이용·환불 규정, F14·F15): 지금은 프론트에 하드코딩
+- 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
+- `room_images` → S3 이전, 서비스별 DB 계정 분리 (지금은 모두 root 공유)
+- `room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함
