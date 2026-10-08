@@ -67,7 +67,7 @@ flowchart TD
 
 ## 화면 목록
 
-### 고객 (25개 라우트)
+### 고객 (22개 라우트 + 챗봇 위젯)
 
 | 구분 | 경로 | 컴포넌트 | 로그인 | 호출 API |
 |---|---|---|---|---|
@@ -250,7 +250,7 @@ flowchart TD
 - **전제 조건:**
   - 로그인은 선택이에요. 로그인 상태면 토큰을 함께 보내서 대화가 사용자 세션에 이어져요(DynamoDB).
   - 비로그인 상태로도 질문할 수 있어요.
-- **제한:** IP당 분당 10회 (`@Throttle`)
+- **제한:** IP당 분당 10회 (`@Throttle`). 대화 기록 조회 `GET /api/chat-bots/messages`는 로그인이 필요하지만, 현재 프론트 위젯은 이 API를 호출하지 않아요.
 - **예외 흐름:**
   - 요청 제한(429)에 걸리면 "잠시 후 다시" 안내를 보여줘요.
   - 그 밖의 오류는 오류 메시지로 응답해요.
@@ -296,7 +296,21 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 | D. 내 예약 확인 | 10% | [6](#6-내-예약-확인--취소), [7](#7-결제-내역) | `GET /api/bookings/me` → `GET /api/payments/me` |
 | E. 챗봇 | 5% | [9. 챗봇](#9-챗봇) | `POST /api/chat-bots/messages` → `GET /api/chat-bots/messages` |
 
-⚠️ 실제 프론트의 호텔 목록과 상세는 하드코딩이라 `GET /api/hotels`, `GET /api/hotels/:hotelId`를 호출하지 않아요. 시나리오 A의 API 호출 순서는 실제 사용자 트래픽과 다를 수 있어요.
+**실제 화면과 다른 점**
+- **시나리오 A:** 실제 프론트의 호텔 목록과 상세는 하드코딩이라 `GET /api/hotels`, `GET /api/hotels/:hotelId`를 호출하지 않아요. A의 API 호출 순서는 실제 사용자 트래픽과 다를 수 있어요.
+- **시나리오 E:** `GET /api/chat-bots/messages`는 **로그인이 필요한** API예요(`JwtAuthGuard`). 그런데 실제 챗봇 위젯은 이 API를 호출하지 않아요. 테스트하려면 로그인 토큰이 있어야 해요.
+
+**요청 제한 (api-gateway, 2차 코드 기준)**
+
+| 대상 | 제한 | 위치 |
+|---|---|---|
+| 모든 API (기본값) | IP당 60초에 100회 | `api-gateway.module.ts` `ThrottlerModule` |
+| 챗봇 메시지 전송 `POST /api/chat-bots/messages` | IP당 60초에 10회 | `chat-bot.controller.ts` `@Throttle` |
+| 토큰 재발급 `POST /api/auth/refresh`, `/admin/refresh` | IP당 10초에 20회 | `auth.controller.ts` `@Throttle` |
+
+- 부하 테스트를 한 대의 PC(같은 IP)에서 돌리면 이 제한 때문에 **대부분 429가 날 수 있어요.**
+- 프론트는 429를 자동으로 재시도하지만, k6 같은 도구는 그대로 실패로 기록해요.
+- api-gateway에는 프록시 신뢰 설정(`trust proxy`)이 없어요. ALB 뒤에서는 사용자의 실제 IP가 아니라 ALB의 IP로 횟수를 셀 수 있어요. 실제 환경에서 확인이 필요해요.
 
 ## 3차 개선 포인트
 
