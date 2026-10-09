@@ -3,6 +3,8 @@
 ## 개요
 ![온프레미스 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/Onpremise-Architecture.jpg)
 
+![클라우드 (EC2 + kubeadm) 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/Cloud-Architecture-EC2-kubeadm.png)
+
 {{전체 구조 요약}}
 
 ## 단계별 환경
@@ -29,10 +31,97 @@
 - 각 노드들은 Tailscale에서 자동으로 부여하는 IP 주소를 가지게 됩니다.
 - 각 pod들은 10.0.0.0/16 대역의 네트워크 주소를 가지게 됩니다.
 
+### 클라우드 (AWS · EC2 + kubeadm)
+- 역할별로 VPC 3개(Main · Payment · Deployment)를 분리해 구성합니다.
+- VPC 간 Peering이나 Transit Gateway 없이, 메인 → 결제 호출만 PrivateLink로 허용합니다.
+- 연결 경로
 
+| 연결 | 경로 |
+| --- | --- |
+| 사용자 → 프론트엔드 | Route 53 → CloudFront → S3 (OAC) |
+| 사용자 → API | Route 53 (`api.example.com`) → IGW → ALB (WAF 연결) → 워커 NodePort 30080 |
+| 워커 → 컨트롤 플레인 | 내부 NLB `:6443` (AZ a·b·c) |
+| 노드 간 파드 통신 | Calico VXLAN (UDP 4789) |
+| 파드 → Main DB · Valkey | 같은 VPC의 Private DB Subnet으로 직접 경로 |
+| 메인 → 결제 (승인 · 환불 요청) | PrivateLink 인터페이스 엔드포인트 (사설 DNS) → NLB (Endpoint Service) → payment-service |
+| 결제 → 메인 (결제 결과 이벤트) | SQS FIFO (그룹 = 예약 ID) → 메인 워커가 소비 |
+| 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
+| 결제 → 토스 API | NAT GW (DNS Firewall로 토스 도메인만 허용, SG 443) |
+| 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유) |
+| 메인 · Deployment → AWS 서비스 | NAT GW, S3 · DynamoDB는 게이트웨이 엔드포인트 |
+| chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
+| 온프레미스 GitLab → Runner | Tailscale (Runner가 NAT 경유로 Job polling) |
+| Runner → ECR | crane copy (GitLab Registry → ECR) |
+| 메인 클러스터 배포 | ArgoCD가 GitHub gitops 브랜치 (`aws-prod` 태그) pull |
+| 결제 서버 배포 | Runner → Parameter Store 태그 기록 → SSM Run Command (Flyway) → ASG Instance Refresh |
+| 지표 · 추적 · 로그 | ADOT Collector → CloudWatch · Managed Prometheus · X-Ray (결제는 엔드포인트, 나머지는 NAT 경유) |
+
+- 모든 노드는 Private Subnet에 배치되어 퍼블릭 IP 없이 VPC 대역의 사설 IP를 가지게 됩니다.
+- 외부에서 들어오는 진입점은 CloudFront, ALB, API Gateway 세 곳뿐입니다.
+- 각 pod들은 Calico VXLAN 오버레이의 {{Pod CIDR}} 대역의 네트워크 주소를 가지게 됩니다.
+- 보안 그룹 체인: ALB SG → 워커 SG (NodePort 30080) → Main DB · Valkey SG | 워커 SG → 내부 NLB → CP SG (6443) | NLB (PrivateLink) → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG (443)
+- 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
+- 가용 영역 배치
+
+| VPC | AZ | 구성 |
+| --- | --- | --- |
+| Main | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
+| Payment | a · b | payment-service ASG, NAT, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
+| Deployment | a | GitLab Runner, NAT (단일 AZ) |
 
 ## 컴퓨트
+
+### 클라우드 (AWS · EC2 + kubeadm)
+- 메인 앱은 EC2 위에 kubeadm으로 직접 구성한 Kubernetes 클러스터에서 실행합니다.
+- 결제 서버는 클러스터와 분리된 Payment VPC의 EC2 Auto Scaling Group에서 실행합니다.
+- 노드 구성
+
+| 구분 | 위치 | 인스턴스 | 수량 | 역할 |
+| --- | --- | --- | --- | --- |
+| 컨트롤 플레인 | Main · Private CP Subnet (AZ a · b · c) | `t4g.medium` | 3 | kube-apiserver, etcd (스택형) |
+| 워커 노드 | Main · Private Worker Subnet (AZ a · b) | `t4g.large` (Graviton) | 2 (ASG) | 메인 서비스 6개 파드, ArgoCD, ESO |
+| payment-service | Payment · Private App Subnet (AZ a · b) | `t3.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
+| GitLab Runner | Deployment · Private Runner Subnet (AZ a) | `t3.medium` | 1 | CI/CD Job 실행 (Tailscale 등록) |
+| Lambda | Webhook (VPC 밖) | 서버리스 | - | 토스 웹훅 수신 후 SQS 적재, 즉시 200 응답 |
+
+- 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다.
+- 컨트롤 플레인 3대를 AZ a · b · c에 나눠 배치해 AZ 하나가 장애 나도 etcd 쿼럼을 유지합니다.
+- kube-apiserver는 내부 NLB(`:6443`)를 단일 엔드포인트로 사용합니다.
+- 워커 노드는 부팅 시 user-data로 join 토큰을 조회해 `kubeadm join`을 자동 수행합니다.
+- CNI는 Calico(VXLAN)를 사용합니다.
+- 파드는 ESO(External Secrets Operator)로 Secrets Manager의 값을 Kubernetes Secret으로 동기화합니다.
+- 파드의 AWS 권한은 자체 IRSA(공개 S3에 OIDC 발급자 · JWKS 게시, IAM OIDC provider 등록)로 부여합니다. 같은 OIDC로 GCP WIF 인증도 처리합니다.
+- payment-service는 부팅 시 Parameter Store에서 이미지 태그를 조회한 뒤 ECR에서 pull해 실행합니다. 새 버전은 ASG Instance Refresh로 교체합니다.
+
 ## 데이터 계층
+
+### 클라우드
+- 메인과 결제의 데이터베이스를 VPC 단위로 분리해, 각 서비스가 자기 DB에만 접근합니다.
+- 서비스 간 데이터 전달은 DB 직접 조회 없이 PrivateLink 호출과 SQS 이벤트로만 처리합니다.
+- 저장소 구성
+
+| 구분 | 위치 | 엔진 · 사양 | 구성 | 저장 데이터 |
+| --- | --- | --- | --- | --- |
+| Main DB | Main · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.small` | Multi-AZ (Primary + Standby) | 회원, 호텔, 객실, 예약, payment_attempts, 예약 inbox |
+| 결제 DB | Payment · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.small` | Multi-AZ (Primary + Standby) | payments, payment_outbox, pg_webhook_inbox, payment_events |
+| Valkey | Main · Private DB Subnet (AZ a · b) | ElastiCache Valkey `cache.t4g.micro` | Primary + Replica, 자동 장애 전환 | Refresh Token |
+
+- 메시지 큐 구성
+
+| 큐 | 유형 | 생산자 → 소비자 | 설정 |
+| --- | --- | --- | --- |
+| 결제 결과 큐 | SQS FIFO | payment-service (Outbox 발행기) → 메인 booking | 그룹 = 예약 ID, 중복 제거 = event_id, DLQ 연결 |
+| 웹훅 큐 | SQS Standard | Lambda → payment-service (polling) | 보존 14일, 재시도 초과 시 DLQ |
+
+- 오브젝트 스토리지 구성
+
+| 버킷 | 용도 | 접근 |
+| --- | --- | --- |
+| 프론트 정적 호스팅 | React 빌드 산출물 | CloudFront OAC만 허용 |
+| 로그 버킷 | CloudWatch Logs 장기 보관 (Parquet) | Firehose 쓰기, Athena 조회, Object Lock |
+| OIDC 발급자 | 자체 IRSA의 OIDC 발급자 정보 · JWKS | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
+
+
 ## 인증
 ## 프론트엔드
 ## CI/CD
