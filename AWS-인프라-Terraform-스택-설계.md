@@ -43,6 +43,7 @@ infra/terraform/
         ├── 41-main-data/          🔁
         ├── 42-payment-data/       🔁
         ├── 43-messaging/          🔁
+        ├── 44-payment-endpoints/  🔁
         ├── 50-payment-webhook/    🔁
         ├── 60-payment-app/        🔁
         ├── 70-main-cluster-kubeadm/ 🔁
@@ -58,7 +59,7 @@ infra/terraform/
 - **앞자리가 같은 스택은 서로 참조하지 않습니다.** 그래서 병렬로 apply 할 수 있습니다.
   앞자리가 같다고 같은 스택에 의존하거나 같은 흐름에 속한다는 뜻은 아닙니다. 의존 흐름은 [4. 의존 관계](#4-의존-관계)를 보세요.
 - **스택은 앞자리가 더 작은 스택만 참조할 수 있습니다.** 리뷰할 때 역방향 참조가 있으면 설계 오류입니다.
-- 번호는 띄엄띄엄 매깁니다. 같은 단계에 스택이 추가되면 일의 자리만 늘립니다 (예: `44-...`).
+- 번호는 띄엄띄엄 매깁니다. 같은 단계에 스택이 추가되면 일의 자리만 늘립니다 (예: `45-...`).
 - 번호는 "가장 빨리 실행할 수 있는 단계" 가 아니라 계층 기준으로 묶은 것입니다.
   예를 들어 `43-messaging` 은 의존하는 스택이 없어 10번대에서도 실행할 수 있습니다.
 
@@ -105,13 +106,14 @@ terraform init -backend-config=../backend.hcl
 | `bootstrap` | 🔒 | Terraform state S3 버킷 (버저닝, 암호화, HTTPS 강제) |
 | `10-global` | 🔒 | Route53 Hosted Zone·ACM 인증서 (도메인 구매 후 활성화), 자체 IRSA (OIDC 발급자 S3 + IAM OIDC Provider), 장기 로그 S3 (Object Lock) |
 | `11-registry` | 🔒 | ECR 리포지토리 (backend 서비스별), 이미지 태그용 Parameter Store |
-| `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment), 서브넷, IGW, NAT, 게이트웨이 엔드포인트 (S3·DynamoDB), 결제 VPC 인터페이스 엔드포인트, Route53 Resolver DNS Firewall (결제 VPC), VPC Flow Logs |
+| `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment), 서브넷, IGW, NAT, 게이트웨이 엔드포인트 (S3·DynamoDB), Route53 Resolver DNS Firewall (결제 VPC), VPC Flow Logs (결제 VPC) |
 | `21-observability-base` | 🔁 | Amazon Managed Prometheus workspace, SNS → Slack, CloudWatch Log Group, X-Ray |
 | `30-security` | 🔁 | 스택 사이에서 참조되는 Security Group 과 SG 규칙 전체 |
 | `40-cicd` | 🔁 | GitLab Runner EC2 (Deployment VPC), Runner IAM |
 | `41-main-data` | 🔁 | Main RDS MariaDB (Multi-AZ), Valkey (Primary / Replica), Secrets Manager |
 | `42-payment-data` | 🔁 | 결제 RDS MariaDB (Multi-AZ), Secrets Manager |
 | `43-messaging` | 🔁 | SQS FIFO + DLQ (메인 ↔ 결제 결제결과 큐) |
+| `44-payment-endpoints` | 🔁 | 결제 VPC 인터페이스 엔드포인트 8종 (SQS, SSM, ssmmessages, Logs, APS, X-Ray, ECR api, ECR dkr) |
 | `50-payment-webhook` | 🔁 | WAF, API Gateway (REST), Lambda (VPC 안), SQS Standard + DLQ |
 | `60-payment-app` | 🔁 | 결제 ASG + Launch Template, NLB + VPC Endpoint Service (PrivateLink 제공) |
 | `70-main-cluster-kubeadm` | 🔁 | Control Plane EC2 ×3 (AZ a·b·c), 내부 NLB (6443), 워커 ASG (Graviton, user-data join), join 토큰 파라미터, PrivateLink 소비자 ENI, 파드용 IAM Role |
@@ -147,6 +149,7 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 | `41-main-data` | network → Main DB 서브넷<br>security → Main DB SG, Valkey SG | RDS·Valkey endpoint, Secret ARN |
 | `42-payment-data` | network → Payment DB 서브넷<br>security → 결제 DB SG | RDS endpoint, Secret ARN |
 | `43-messaging` | 없음 (SQS 는 리전 리소스) | 큐 ARN·URL |
+| `44-payment-endpoints` | network → Payment App 서브넷<br>security → VPCE SG | 엔드포인트 ID |
 | `50-payment-webhook` | global → 인증서, zone (`pay-webhook` 도메인, null 이면 기본 주소 사용)<br>network → Payment App 서브넷<br>security → Lambda SG | 웹훅 큐 ARN·URL, API GW ID, Lambda 이름 |
 | `60-payment-app` | network → App / LB 서브넷<br>security → 결제 앱 SG, 결제 NLB SG<br>payment-data → DB endpoint, Secret ARN<br>messaging → FIFO ARN (결제결과 발행)<br>payment-webhook → 웹훅 큐 ARN (polling)<br>registry → ECR URL, 태그 파라미터<br>observability-base → AMP remote write endpoint<br>global → 로그 버킷 ARN (Fluent Bit 쓰기 권한) | **VPC endpoint service name**, ASG 이름, NLB ARN |
 | `70-main-cluster-kubeadm` | global → OIDC issuer (자체 IRSA), 로그 버킷 ARN (Fluent Bit 쓰기 권한)<br>network → Worker / CP 서브넷<br>security → 워커 SG, CP SG, 내부 NLB SG, PrivateLink ENI SG<br>main-data → Secret ARN (ESO 용 IAM)<br>messaging → FIFO ARN (inbox 소비)<br>payment-app → endpoint service name<br>registry → ECR URL (pull 권한)<br>observability-base → AMP ARN (Grafana SigV4 조회) | 워커 ASG 이름, 워커 SG / Role ARN, PrivateLink 엔드포인트 DNS |
@@ -168,6 +171,7 @@ flowchart LR
   mdata[41-main-data]
   pdata[42-payment-data]
   msg[43-messaging]
+  pend[44-payment-endpoints]
   hook[50-payment-webhook]
   papp[60-payment-app]
   cluster[70-main-cluster-kubeadm]
@@ -176,8 +180,9 @@ flowchart LR
   gcp[82-gcp-llm]
 
   global --> network & hook & papp & cluster & edge & fe & gcp
-  network --> sec
-  sec --> cicd & mdata & pdata & hook & papp & cluster & edge
+  network --> sec & pend
+  sec --> cicd & mdata & pdata & pend & hook & papp & cluster & edge
+  pend -. 사설 DNS .-> hook & papp
   registry --> cicd & papp & cluster
   pdata --> papp
   msg --> papp & cluster
@@ -193,8 +198,8 @@ flowchart LR
 ### 주요 의존 흐름
 
 ```
-결제:  20-network → 30-security → 42-payment-data ──→ 60-payment-app
-                                  50-payment-webhook ┘
+결제:  20-network → 30-security → 42-payment-data ─────────────────────→ 60-payment-app
+                                  44-payment-endpoints → 50-payment-webhook ┘
 메인:  20-network → 30-security → 41-main-data → 70-main-cluster-kubeadm → 80-main-edge
 연결:  60-payment-app ─(VPC endpoint service)→ 70-main-cluster-kubeadm
 ```
@@ -215,7 +220,7 @@ bootstrap                                  🔒 최초 1회
 ─────────────────────── 매일 재생성 ───────────────────────
 20-network   21-observability-base
 30-security
-40-cicd   41-main-data   42-payment-data   43-messaging
+40-cicd   41-main-data   42-payment-data   43-messaging   44-payment-endpoints
 50-payment-webhook
 60-payment-app
 70-main-cluster-kubeadm
@@ -241,6 +246,7 @@ bootstrap                                  🔒 최초 1회
 | 워커 SG → Main DB SG 처럼 스택을 넘나드는 SG 참조 | SG 와 SG 규칙은 **`30-security` 에서만** 만든다 |
 | 앱은 AMP endpoint 가 필요하고, 알람은 앱 리소스 이름이 필요함 | 수집 인프라(`21-observability-base`)는 앞, 알람(`90-observability-alarms`)은 맨 뒤 |
 | Runner 는 결제 ASG 에 Run Command / Instance Refresh 권한이 필요함 | IAM 은 ARN 대신 **태그 조건** (`aws:ResourceTag/Service = payment`) |
+| 인터페이스 엔드포인트는 SG 가 필요한데 SG 는 `30-security` 에서만 만들고, `20-network` 는 `30` 을 참조할 수 없음 | 엔드포인트를 **`44-payment-endpoints`** 로 분리 (SG 가 필요 없는 DNS Firewall 은 `20-network` 에 둠) |
 | SQS 큐 정책, ASG ↔ Target Group 연결 | 두 리소스를 잇는 리소스(정책, attachment, association)는 **사용하는 쪽 스택** 에 둔다 |
 
 ### 매일 재생성을 위한 설정
@@ -324,4 +330,4 @@ bootstrap                                  🔒 최초 1회
 5. `30-security`
 6. **수직 경로 하나 완성:** `70-main-cluster-kubeadm` (최소 구성) → `80-main-edge` 까지 연결해 ALB → 워커 NodePort 요청 확인
 7. 매일 재생성 시작 (apply / destroy 소요 시간, 실패 사례 기록)
-8. `41-main-data` → `43-messaging` → `42-payment-data` → `50-payment-webhook` → `60-payment-app` → `40-cicd` → `21` / `90` observability 순으로 확장
+8. `41-main-data` → `43-messaging` → `42-payment-data` → `44-payment-endpoints` → `50-payment-webhook` → `60-payment-app` → `40-cicd` → `21` / `90` observability 순으로 확장
