@@ -47,8 +47,8 @@
 | 결제 → 메인 (결제 결과 이벤트) | SQS FIFO (그룹 = 예약 ID) → 메인 워커가 소비 |
 | 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
 | 결제 → 토스 API | NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
-| 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유) |
-| 메인 · Deployment → AWS 서비스 | NAT GW, S3 · DynamoDB는 게이트웨이 엔드포인트 |
+| 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유), S3는 게이트웨이 엔드포인트 |
+| 메인 · Deployment → AWS 서비스 | NAT GW, S3(공통) · DynamoDB(메인)는 게이트웨이 엔드포인트 |
 | chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
 | 온프레미스 GitLab → Runner | Tailscale (Runner가 NAT 경유로 Job polling) |
 | Runner → ECR | crane copy (GitLab Registry → ECR) |
@@ -58,16 +58,35 @@
 
 - 모든 노드는 Private Subnet에 배치되어 퍼블릭 IP 없이 VPC 대역의 사설 IP를 가지게 됩니다.
 - 외부에서 들어오는 진입점은 CloudFront, ALB, API Gateway 세 곳뿐입니다.
-- 각 pod들은 Calico VXLAN 오버레이의 {{Pod CIDR}} 대역의 네트워크 주소를 가지게 됩니다.
+- 각 pod들은 Calico VXLAN 오버레이의 10.0.0.0/16 대역의 네트워크 주소를 가지게 됩니다. (Service 대역 10.96.0.0/12)
 - 보안 그룹 체인: ALB SG → 워커 SG (NodePort 30080) → Main DB · Valkey SG | 워커 SG → 내부 NLB → CP SG (6443) | NLB (PrivateLink) → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG · Lambda SG (443)
 - 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
-- 가용 영역 배치
+- DNS Firewall은 인터페이스 엔드포인트 · RDS의 private DNS 질의도 걸러내므로 `*.amazonaws.com`, `*.ec2.internal`을 함께 허용합니다. NAT로 나가는 외부 도메인은 `api.tosspayments.com`뿐입니다.
+- 결제 VPC의 VPC Flow Logs는 로그 버킷 `vpc-flow-logs/`에 저장합니다.
+- 가용 영역 배치 · 주소 대역
 
-| VPC | AZ | 구성 |
-| --- | --- | --- |
-| Main | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
-| Payment | a · b | payment-service ASG, NAT, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
-| Deployment | a | GitLab Runner, NAT (단일 AZ) |
+| VPC | CIDR | AZ | 구성 |
+| --- | --- | --- | --- |
+| Main | 10.10.0.0/16 | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
+| Payment | 10.20.0.0/16 | a · b | payment-service ASG, NAT, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
+| Deployment | 10.30.0.0/16 | a | GitLab Runner, NAT (단일 AZ) |
+
+| VPC | 서브넷 | AZ | CIDR | 라우팅 |
+| --- | --- | --- | --- | --- |
+| Main | public | a · b | 10.10.0.0/24 · 10.10.1.0/24 | IGW |
+| Main | cp | a · b · c | 10.10.4.0/24 · 10.10.5.0/24 · 10.10.6.0/24 | NAT |
+| Main | db | a · b | 10.10.8.0/24 · 10.10.9.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
+| Main | worker | a · b | 10.10.32.0/19 · 10.10.64.0/19 | NAT |
+| Payment | public | a · b | 10.20.0.0/24 · 10.20.1.0/24 | IGW |
+| Payment | lb | a · b | 10.20.4.0/24 · 10.20.5.0/24 | NAT |
+| Payment | app | a · b | 10.20.8.0/24 · 10.20.9.0/24 | NAT |
+| Payment | db | a · b | 10.20.12.0/24 · 10.20.13.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
+| Deployment | public | a | 10.30.0.0/24 | IGW |
+| Deployment | runner | a | 10.30.4.0/24 | NAT |
+
+- VPC CIDR은 서로, 그리고 Pod(10.0.0.0/16) · Service(10.96.0.0/12) · Tailscale(100.64.0.0/10) · 온프레미스(192.168.0.0/16) 대역과 겹치지 않게 잡았습니다.
+- worker 서브넷은 EKS 전환 시 VPC CNI가 파드에 VPC IP를 직접 할당하는 것을 대비해 /19로 크게 잡았습니다.
+- 개발 기간에는 비용 절감을 위해 NAT를 VPC당 1개(AZ a)만 둡니다. 운영 시연 시 Main · Payment는 AZ별 NAT(a · b)로 전환합니다. (`20-network`의 `single_nat_gateway` 변수)
 
 ## 컴퓨트
 
