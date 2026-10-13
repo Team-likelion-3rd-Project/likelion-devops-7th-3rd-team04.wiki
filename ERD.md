@@ -1,16 +1,16 @@
 # ERD
 
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
-> **근거:** 2차 Repository의 TypeORM Entity 13개 + DynamoDB 2개(`develop` 4a944e8에서 분석, 2차 최종 커밋 `c6356bd`와 앱 코드 동일), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14)
+> **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13)
 
 ## 목차
 1. [설계 원칙](#설계-원칙)
 2. [전체 구성](#전체-구성)
 3. [메인 DB ERD](#메인-db-erd)
 4. [결제 DB ERD](#결제-db-erd)
-5. [DynamoDB · Redis](#dynamodb--redis)
+5. [DynamoDB · Valkey](#dynamodb--valkey)
 6. [상태 모델](#상태-모델)
 7. [결제 흐름과 테이블](#결제-흐름과-테이블)
 8. [테이블 정의](#테이블-정의)
@@ -48,7 +48,7 @@ flowchart LR
   subgraph NOSQL["DynamoDB"]
     C["chat-bot-service<br/>ChatSessions · ChatMessages"]
   end
-  R[("Redis<br/>Refresh Token")]
+  R[("Valkey<br/>Refresh Token")]
   Q[["결제결과 큐<br/>SQS FIFO"]]
   W[["웹훅 큐<br/>SQS Standard"]]
   T(("토스"))
@@ -270,15 +270,17 @@ erDiagram
 
 `pg_webhook_inbox`에는 FK가 없습니다. 우리 DB에 없는 결제에 대한 웹훅(가짜 웹훅 포함)도 일단 기록한 뒤, 토스 조회로 재확인해서 처리하기 때문입니다.
 
-## DynamoDB · Redis
+## DynamoDB · Valkey
+
+> 2차의 Redis(ElastiCache)는 3차에서 **Valkey**로 바뀝니다(온프레미스 DB 노드 `valkey/valkey`, AWS는 Valkey Primary·Replica — 아키텍처 그림 기준). Redis와 프로토콜이 호환되어 앱의 Redis 클라이언트·키 구조는 그대로입니다.
 
 | 저장소 | 테이블 / 키 | 구조 |
 |---|---|---|
 | DynamoDB | `ChatSessions` | PK `sessionId`, GSI `userId-index`(회원별 세션 조회), `createdAt`·`updatedAt`(ISO 문자열) |
 | DynamoDB | `ChatMessages` | PK `sessionId`, SK `messageId` = `{createdAt}#{UUID}`(시간순 정렬), `role`(USER / ASSISTANT), `content` |
-| Redis | `refresh:{user\|admin}:{id}` | Refresh Token |
-| Redis | `refresh:issuedAt:{type}:{id}` | Refresh Token 발급 시각 |
-| Redis | `refresh:grace:{type}:{id}` | 토큰 교체 직후의 유예 토큰 |
+| Valkey | `refresh:{user\|admin}:{id}` | Refresh Token |
+| Valkey | `refresh:issuedAt:{type}:{id}` | Refresh Token 발급 시각 |
+| Valkey | `refresh:grace:{type}:{id}` | 토큰 교체 직후의 유예 토큰 |
 
 ## 상태 모델
 
@@ -480,20 +482,32 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 
-> ⚠️ 2차 코드는 `synchronize: true`입니다. TypeORM이 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 반드시 Flyway 전환(`synchronize: false`) 이후에 적용합니다.
+> ⚠️ 2차에서 가져온 코드는 `synchronize: true`입니다. TypeORM이 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 반드시 Flyway 전환(`synchronize: false`) 이후에 적용합니다.
 
 ## 마이그레이션
 
-**현재:** 5개 서비스 모두 TypeORM `synchronize: true`, `logging: true`입니다. 주석에는 "Dev에서만"이라고 적혀 있지만 환경 구분 없이 운영에도 적용됩니다. 마이그레이션 기록은 없습니다.
+**현재:** 5개 서비스 모두 TypeORM `synchronize: true`, `logging: true`입니다(2차 코드). 주석에는 "Dev에서만"이라고 적혀 있지만 환경 구분 없이 적용됩니다.
+
+**진행 상황 (2026-10-13, 담당: 백엔드 김좌형)**
+- **결제 DB (#35):** `synchronize: false` 전환 + Flyway 적용 완료(PR 예정). 마이그레이션 위치 `backend/apps/payment-service/migrations/`, 파일 이름 `V{번호}__{설명}.sql`
+- **예약 (#36):** 진행 중
+- **메인 DB:** 기준선(V1), FK·인덱스, user / auth / hotel `synchronize: false` 전환까지 백엔드에서 진행. 여러 서비스가 함께 쓰므로 마이그레이션은 공용 폴더로 따로 관리
 
 **목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
 
 | 순서 | 단계 | 내용 |
 |---|---|---|
 | 0 | 사전 점검 | 고아 데이터(`LEFT JOIN ... WHERE 부모 IS NULL`)와 UNIQUE 대상 중복값 확인 |
-| 1 | db-migration (ArgoCD PreSync) | Flyway로 스키마를 먼저 적용. 실패하면 배포 중단 |
+| 1 | db-migration | Flyway로 스키마를 먼저 적용. 실패하면 배포 중단 (실행 위치는 아래 표) |
 | 2 | db-seed (dev 전용) | 기존 `seed.ts`로 샘플 데이터 입력 (여러 번 실행해도 결과가 같게) |
 | 3 | 서비스 배포 | `synchronize: false` |
+
+**환경별 Flyway 실행 위치**
+| 환경 | 메인 DB | 결제 DB |
+|---|---|---|
+| 로컬 | docker compose의 Flyway 서비스 | docker compose의 Flyway 서비스 |
+| 온프레미스 클러스터 | 결정 중 (배포 전 Job 또는 파이프라인 단계, 김태균·김좌형) | 결정 중 |
+| AWS | 결정 중 (클러스터 배포 전 단계) | 결제 서버가 EC2 ASG라 **SSM Run Command**로 실행 후 Instance Refresh (아키텍처 그림 기준) |
 
 **메인 DB**
 | 버전 | 내용 |
@@ -535,14 +549,19 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - 승인 시각 컬럼은 기존 `paid_at`을 유지합니다. 설계 문서의 `approved_at`과 같은 의미입니다.
 - 온프레미스 결제 DB는 **메인 DB VM**에 둡니다. 같은 MariaDB 안에 별도 DB로 분리하고, AWS에서는 별도 RDS로 분리합니다.
 
+**결정 사항 (2026-10-13)**
+- **DB 계정:** 앱은 root를 쓰지 않습니다. 메인 DB는 앱 전용 계정 `hotel_app`, 결제는 전용 계정 `payment_app` + 별도 DB `payment_db`(#35 적용). 메인 DB를 서비스별 계정으로 더 나누는 것은 후순위입니다.
+- **`uk_approved_reservation` 포함 상태:** `APPROVED`, `REFUND_REQUESTED`, `REFUND_FAILED`, `REFUNDED` 4개 (#35 적용)
+- **Flyway·스키마 관리 담당:** 백엔드(김좌형)
+- **캐시 저장소:** Redis → Valkey
+
 **확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
 - [ ] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조. M2 Flyway baseline 작업에서 진행
-- [ ] `uk_approved_reservation`에 포함할 상태 범위 (위 예시는 승인 이후 상태 4개)
 - [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
 
 **후보 (3차 범위 미정)**
 - `notices` (공지사항, F23·F24): 2차 설계에는 있었지만 구현되지 않음. 프론트 공지 화면은 빈 placeholder
 - `policies` (이용·환불 규정, F14·F15): 지금은 프론트에 하드코딩
 - 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
-- `room_images` → S3 이전, 서비스별 DB 계정 분리 (지금은 모두 root 공유)
+- `room_images` → S3 이전, 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
 - `room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함
