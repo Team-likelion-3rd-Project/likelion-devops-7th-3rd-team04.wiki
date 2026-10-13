@@ -118,7 +118,7 @@
 | 버킷 | 용도 | 접근 |
 | --- | --- | --- |
 | 프론트 정적 호스팅 | React 빌드 산출물 | CloudFront OAC만 허용 |
-| 로그 버킷 | CloudWatch Logs 장기 보관 (Parquet) | Firehose 쓰기, Athena 조회, Object Lock |
+| 로그 버킷 | 장기 로그 보관 — 앱 로그 (`app-logs/`), VPC Flow Logs (`vpc-flow-logs/`), ALB 액세스 로그 (`alb/`) | Fluent Bit 직접 전송, Athena 조회, Object Lock (GOVERNANCE 7일, 90일 보관) |
 | OIDC 발급자 | 자체 IRSA의 OIDC 발급자 정보 · JWKS | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
 
 
