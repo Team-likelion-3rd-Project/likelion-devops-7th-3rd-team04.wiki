@@ -143,6 +143,40 @@
 
 ## 인증
 ## 프론트엔드
+- React 19 + Vite + TypeScript로 만든 SPA이며, 빌드 산출물은 정적 파일(HTML·JS·CSS)입니다.
+- API는 모두 `/api/*` 경로로 api-gateway를 호출합니다. 호출 기본 주소는 빌드 시 `VITE_API_URL`로 정해지며, 비워 두면 같은 출처(`/api`)로 호출합니다.
+- 인증: Access Token은 메모리에, Refresh Token은 httpOnly 쿠키(`SameSite=Lax`, `path=/`)에 둡니다. 그래서 화면과 API가 **같은 사이트**(가능하면 같은 출처)에 있어야 로그인 유지·토큰 재발급이 동작합니다.
+- 결제는 토스페이먼츠 **결제위젯(주문서형) SDK**를 사용합니다. 클라이언트 키는 `test_gck_`(백엔드 승인은 같은 세트의 `test_gsk_`)이며, 서버 PG 설정이 MOCK이면 위젯 없이 승인 API를 바로 호출합니다.
+
+### 온프레미스 (개발 환경)
+- 프론트엔드는 클러스터에 배포하지 않고, **개발자 PC에서 로컬로 실행**합니다. (온프레미스 설계 §8)
+
+| 항목 | 설정 |
+| --- | --- |
+| 실행 | 개발자 PC(Tailscale 연결)에서 `npm run dev` → `http://localhost:5173` |
+| API 호출 | Vite 개발 서버의 `/api` 프록시 → `https://api-dev.<tailnet>.ts.net` (정리 중) |
+| 설정 파일 | `.env.development.local` (git 미추적) |
+| 결제 화면 | 토스 결제위젯 SDK + 테스트 클라이언트 키 |
+| 임시 화면 공유 | 필요할 때만 `tailscale serve` |
+| PR 검증 | GitHub Actions에서 lint · build |
+
+- `localhost:5173` → `api-dev.<tailnet>.ts.net`을 직접 호출하면 서로 다른 사이트라 Refresh Token 쿠키(`SameSite=Lax`)가 저장·전송되지 않습니다. 그래서 Vite 개발 서버가 `/api` 요청을 대신 전달하는 방식으로, 브라우저 입장에서는 같은 출처(`localhost`)로 호출합니다. 이 경우 백엔드 dev 설정에 CORS 허용이 필요하지 않습니다.
+
+### 클라우드 (AWS · EC2 + kubeadm)
+
+| 항목 | 설정 |
+| --- | --- |
+| 호스팅 | S3 정적 호스팅 + CloudFront (OAC로 CloudFront만 S3 접근 허용) — Terraform `81-frontend` 스택 |
+| 도메인 | `example.com` → CloudFront (도메인 구매 전에는 CloudFront 기본 주소 사용) |
+| API | `api.example.com` → ALB (WAF) → 워커 NodePort 30080 → api-gateway |
+| 배포 | `npm run build` → `dist/`를 S3에 업로드 → CloudFront 캐시 무효화 (자동화는 CI/CD 단계에서 구성) |
+| SPA 라우팅 | `/hotels/1` 같은 경로에서 새로고침해도 `index.html`을 돌려주도록 CloudFront 오류 응답(403·404 → `/index.html`, 200) 설정 필요 |
+| 캐시 | `index.html`은 캐시하지 않고, 해시 파일명의 `assets/*`는 길게 캐시 |
+
+- **결정 필요 — 화면에서 API를 부르는 방식**
+  - A. CloudFront에 `/api/*` 동작(behavior)을 추가해 ALB로 전달: 화면과 API가 같은 출처라 쿠키·CORS 문제가 없고, 프론트 코드·빌드 변경이 필요 없습니다.
+  - B. 빌드 시 `VITE_API_URL=https://api.example.com` 지정 + api-gateway `CORS_ORIGIN` 설정: `example.com`과 `api.example.com`은 같은 사이트라 쿠키는 동작하지만, 도메인 구매 전 CloudFront 기본 주소(`*.cloudfront.net`)를 쓰는 동안에는 다른 사이트가 되어 쿠키가 동작하지 않습니다.
+
 ## CI/CD
 ## IaC (Terraform)
 | 모듈 | 역할 |
