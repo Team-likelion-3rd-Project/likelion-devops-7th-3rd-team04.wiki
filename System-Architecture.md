@@ -46,7 +46,7 @@
 | 메인 → 결제 (승인 · 환불 요청) | PrivateLink 인터페이스 엔드포인트 (사설 DNS) → NLB (Endpoint Service) → payment-service |
 | 결제 → 메인 (결제 결과 이벤트) | SQS FIFO (그룹 = 예약 ID) → 메인 워커가 소비 |
 | 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
-| 결제 → 토스 API | NAT GW (DNS Firewall로 토스 도메인만 허용, SG 443) |
+| 결제 → 토스 API | NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
 | 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유) |
 | 메인 · Deployment → AWS 서비스 | NAT GW, S3 · DynamoDB는 게이트웨이 엔드포인트 |
 | chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
