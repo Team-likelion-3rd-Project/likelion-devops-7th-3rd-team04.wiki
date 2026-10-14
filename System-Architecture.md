@@ -179,6 +179,63 @@
   - B. 빌드 시 `VITE_API_URL=https://api.example.com` 지정 + api-gateway `CORS_ORIGIN` 설정: `example.com`과 `api.example.com`은 같은 사이트라 쿠키는 동작하지만, 도메인 구매 전 CloudFront 기본 주소(`*.cloudfront.net`)를 쓰는 동안에는 다른 사이트가 되어 쿠키가 동작하지 않습니다.
 
 ## CI/CD
+
+### 온프레미스
+- GitHub에 push된 코드를 GitHub Actions가 온프레미스 GitLab으로 미러링하고, GitLab Runner가 테스트 · 이미지 빌드 · 레지스트리 push · 클러스터 배포를 수행합니다.
+- ArgoCD 도입 전 단계이므로 CI가 클러스터에 직접 배포(push 방식)합니다. 배포 상태(이미지 태그 · 환경별 values)는 별도 gitops 레포에 커밋해 두어 ArgoCD 도입 시 그대로 이어받습니다.
+- 브랜치별로 develop은 온프레미스(dev), main은 AWS(prod)에 배포합니다. 테스트 · 빌드는 자동으로, 배포는 수동 승인(`when: manual`)으로 실행합니다.
+- 파이프라인 흐름
+
+| 단계 | 내용 | 실행 조건 |
+| --- | --- | --- |
+| 미러링 | GitHub Actions(`mirror-gitlab.yml`)가 Tailscale 임시 노드(`tag:ci`)로 GitLab `team04/hotel`에 같은 브랜치를 force push | develop · main push |
+| test | lint · jest(기존 실패로 non-blocking) · `nest build` · `helm lint` | 모든 브랜치 |
+| build | kaniko로 이미지 9개(서비스 8개 + 결제 DB 마이그레이션) 빌드 → 후보 태그 `ci-<sha>`로 GitLab Container Registry에 push | develop (그 외는 빌드만) |
+| image-test | 파이프라인 전용 DB `ci_<pipeline id>` 생성 → Flyway 적용 → 후보 이미지를 띄워 `GET /health` smoke test | develop |
+| push | 통과한 후보를 `crane tag`로 최종 태그 `<sha>`로 승격 (레이어 재업로드 없음) | develop |
+| deploy-dev | gitops 레포에 이미지 태그 커밋 → `helm upgrade --install --atomic` → `kubectl rollout status`, 실패 시 태그 커밋 revert | develop, 수동 |
+| deploy-prod | EKS(`prod-agent`) 배포 — ECR 인증 · EKS 구축 후 활성화 예정 | main, 수동 (비활성) |
+
+- 같은 환경에 배포가 겹치지 않도록 `resource_group`으로 직렬화합니다.
+- 이미지 태그는 커밋 SHA(`$CI_COMMIT_SHORT_SHA`)만 사용하며, `latest`는 Helm 차트가 렌더링 단계에서 거부합니다.
+- GitLab 레포 구성
+
+| 프로젝트 | 내용 | 쓰는 주체 |
+| --- | --- | --- |
+| `team04/hotel` | GitHub 모노레포 미러 (코드, `.gitlab-ci.yml`, Helm 차트), Container Registry | GitHub Actions만 (직접 커밋 금지) |
+| `team04/infra/k8s-agents` | GitLab Agent 설정 (`dev-agent`, `prod-agent`, `ci_access`) | Ansible (`gitlab.yml --tags bootstrap`) |
+| `team04/infra/backend-gitops` | 환경별 values · 이미지 태그 (`envs/{dev,prod}/values.yaml`) | CI deploy job (태그), 팀원 (환경 값) |
+
+- `ci_access`로 권한을 받는 프로젝트는 agent 설정 프로젝트와 같은 최상위 그룹에 있어야 하므로 모두 `team04` 그룹 아래에 둡니다.
+- 클러스터 접근 · 권한
+
+| 항목 | 방식 |
+| --- | --- |
+| 클러스터 접근 | GitLab Agent for Kubernetes(agentk)의 `ci_access` — kubeconfig를 CI 변수에 저장하지 않음 |
+| agent 연결 | agentk(control plane 고정) → KAS(`wss://<gitlab>/-/kubernetes-agent/`, WebSocket) — Tailnet 경유 |
+| 권한 범위 | GitLab CE(Free)는 impersonation이 없어 CI 권한 = agentk ServiceAccount 권한 → 차트 기본 cluster-admin을 끄고 `backend` 네임스페이스 Role(`cicd-deployer`)만 부여 |
+| 환경 제한 | `dev-agent`는 `environment: dev` job에서만 사용 |
+| 이미지 pull | GitLab 그룹 Deploy Token(`read_registry`)으로 만든 imagePullSecret(`gitlab-registry`) |
+| 앱 Secret | `backend/.env`를 원본으로 Ansible이 `backend-secrets` 생성 |
+
+- 배포 매니페스트는 모노레포 `backend-deploy/charts/backend` Helm 차트(서비스 8개를 values 목록으로 생성)이며, 모든 Deployment에 `GET /health` 기반 startup · readiness · liveness probe를 둡니다. gRPC 서비스는 `gRPC 포트 + 100` HTTP 포트로 헬스체크합니다.
+- 결제 DB 스키마 마이그레이션은 Helm `pre-install` · `pre-upgrade` hook Job(Flyway)으로 분리해, 실패하면 앱 배포 전에 중단되고 `--atomic`으로 롤백됩니다.
+- smoke test는 dev DB 서버를 쓰되 파이프라인마다 전용 database(`ci_<id>`)를 만들고 지웁니다. hotel · user · auth · booking 서비스가 `synchronize: true`라 dev DB에 직접 붙으면 스키마가 바뀌기 때문입니다. 전용 계정 `ci_smoke`는 `ci_` 접두사 database에만 권한이 있습니다.
+- 결제 DB는 클러스터 · 메인 DB 노드와 분리된 별도 서버에 둘 예정이며, 준비 전까지 dev 클러스터에는 payment-service를 배포하지 않습니다.
+- GitLab · KAS · Registry는 `tailscale serve`의 `*.ts.net` 인증서(Let's Encrypt)를 쓰므로 사설 CA 설정 없이 동작합니다. (사설 CA로 바꿀 때만 agentk `kasCaCert` · Runner · containerd `certs.d`에 배포)
+- 연결 경로
+
+| 연결 | 경로 | 포트 |
+| --- | --- | --- |
+| GitHub Actions → GitLab (미러 push) | Tailscale 임시 노드 (`tag:ci`) | 443 |
+| Runner → GitLab · Registry | Tailnet | 443, 2222, 5050 |
+| Runner → DB VM (smoke test) | Tailnet | 3306, 6379 |
+| agentk → KAS | Tailnet (WebSocket) | 443 |
+| 노드 → Registry (이미지 pull) | Tailnet | 5050 |
+
+- ArgoCD 도입 시 Application은 multi-source(차트: `team04/hotel`의 `backend-deploy/charts/backend`, values: `team04/infra/backend-gitops`의 `envs/<env>/values.yaml`)로 구성하고, CI deploy job은 태그 커밋까지만 남깁니다.
+- 구성 · 실행 절차는 [infra/ansible README 12절](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/infra/ansible/README.md)에 정리되어 있습니다.
+
 ## IaC (Terraform)
 | 모듈 | 역할 |
 |------|------|
