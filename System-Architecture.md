@@ -59,7 +59,7 @@
 - 모든 노드는 Private Subnet에 배치되어 퍼블릭 IP 없이 VPC 대역의 사설 IP를 가지게 됩니다.
 - 외부에서 들어오는 진입점은 CloudFront, ALB, API Gateway 세 곳뿐입니다.
 - 각 pod들은 Calico VXLAN 오버레이의 10.0.0.0/16 대역의 네트워크 주소를 가지게 됩니다. (Service 대역 10.96.0.0/12)
-- 보안 그룹 체인: ALB SG → 워커 SG (NodePort 30080) → Main DB · Valkey SG | 워커 SG → 내부 NLB → CP SG (6443) | NLB (PrivateLink) → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG · Lambda SG (443) — 상세 규칙은 [보안 그룹 설계](보안-그룹-설계)
+- 보안 그룹 체인: ALB SG → 워커 SG (NodePort 30080) → Main DB · Valkey SG | 워커 SG → 내부 NLB → CP SG (6443) | NLB (PrivateLink) → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG · Lambda SG (443) — 상세 규칙은 [보안 그룹 계층 설계](보안-그룹-계층-설계)
 - 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
 - DNS Firewall은 인터페이스 엔드포인트 · RDS의 private DNS 질의도 걸러내므로 `*.amazonaws.com`, `*.ec2.internal`을 함께 허용합니다. NAT로 나가는 외부 도메인은 `api.tosspayments.com`뿐입니다.
 - 결제 VPC의 VPC Flow Logs는 로그 버킷 `vpc-flow-logs/`에 저장합니다.
