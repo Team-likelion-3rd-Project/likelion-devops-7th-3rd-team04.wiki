@@ -116,7 +116,7 @@ terraform init -backend-config=../backend.hcl
 | `44-payment-endpoints` | 🔁 | 결제 VPC 인터페이스 엔드포인트 8종 (SQS, SSM, ssmmessages, Logs, APS, X-Ray, ECR api, ECR dkr) |
 | `50-payment-webhook` | 🔁 | WAF, API Gateway (REST), Lambda (VPC 안), SQS Standard + DLQ |
 | `60-payment-app` | 🔁 | 결제 ASG + Launch Template, NLB + VPC Endpoint Service (PrivateLink 제공) |
-| `70-main-cluster-kubeadm` | 🔁 | Control Plane EC2 ×3 (AZ a·b·c), 내부 NLB (6443), 워커 ASG (Graviton, user-data join), join 토큰 파라미터, PrivateLink 소비자 ENI, 파드용 IAM Role |
+| `70-main-cluster-kubeadm` | 🔁 | Control Plane EC2 ×3 (AZ a·b·c), 내부 NLB (6443), 워커 ASG (Graviton, user-data join), Ansible 묶음 S3 버킷, kubeadm 파라미터(join-token · certificate-key · ca-cert-hash), CP user-data 부트스트랩, PrivateLink 소비자 ENI, 파드용 IAM Role |
 | `80-main-edge` | 🔁 | 인터넷용 ALB + WAF, Target Group (NodePort 30080), ASG attachment, `api.` 레코드 |
 | `81-frontend` | 🔁 | 정적 호스팅 S3, CloudFront (OAC), 루트 도메인 레코드 |
 | `82-gcp-llm` | 🔁 | Cloud Run (llm-service), Vertex AI 권한, Workload Identity Federation Pool |
