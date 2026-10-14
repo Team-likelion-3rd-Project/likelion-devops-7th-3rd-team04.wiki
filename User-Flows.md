@@ -71,7 +71,7 @@ flowchart TD
 
 | 환경 | 화면 | API |
 |---|---|---|
-| 온프레미스 (개발 환경) | 클러스터에 배포하지 않고 **개발자 PC에서 `npm run dev`** (`localhost:5173`, 온프레미스 설계 §8) | Tailscale로 `api-dev.<tailnet>.ts.net` 호출. 로그인 쿠키(SameSite=Lax) 문제 때문에 **Vite 개발 서버 `/api` 프록시** 방식으로 정리 중 |
+| 온프레미스 (개발 환경) | 클러스터에 배포하지 않고 **개발자 PC에서 `npm run dev`** (`localhost:5173`, 온프레미스 설계 §8) | 브라우저는 `localhost:5173/api`로 호출하고, **Vite 개발 서버 `/api` 프록시**가 Tailscale로 `http://control-plane.<tailnet>.ts.net:30080`(Traefik → api-gateway)에 전달. 같은 출처라 로그인 쿠키(SameSite=Lax)가 동작 (#70) |
 | AWS (운영) | `example.com` → CloudFront → **S3 정적 호스팅** | `api.example.com` → ALB → 워커 노드 api-gateway. 화면에서 `/api`를 어떻게 부를지(CloudFront `/api/*` 경로 추가 또는 빌드 시 API 주소 지정)는 결정 중 |
 
 API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같은 출처 `/api`).
