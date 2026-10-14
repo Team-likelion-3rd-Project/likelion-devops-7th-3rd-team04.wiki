@@ -452,17 +452,17 @@ ALTER TABLE payments
 
 ### FK (같은 서비스 안에서만)
 
-| # | DB | 자식 → 부모 | ON DELETE | 이유 |
-|---|---|---|---|---|
-| 1 | 메인 | `rooms.hotel_id` → `hotels.hotelId` | RESTRICT | 객실이 남은 호텔은 삭제 불가 |
-| 2 | 메인 | `facilities.hotel_id` → `hotels.hotelId` | RESTRICT | 시설이 남은 호텔은 삭제 불가 |
-| 3 | 메인 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) |
-| 4 | 메인 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 |
-| 5 | 메인 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 |
-| 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 |
-| 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 |
-| 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) |
-| 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 |
+| # | DB | 자식 → 부모 | ON DELETE | 이유 | 적용 |
+|---|---|---|---|---|---|
+| 1 | 메인 | `rooms.hotel_id` → `hotels.hotelId` | RESTRICT | 객실이 남은 호텔은 삭제 불가 | ✅ 메인 V2 (#74) |
+| 2 | 메인 | `facilities.hotel_id` → `hotels.hotelId` | RESTRICT | 시설이 남은 호텔은 삭제 불가 | ✅ 메인 V2 (#74) |
+| 3 | 메인 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) | ✅ 메인 V2 (#74) |
+| 4 | 메인 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 | ✅ 메인 V2 (#74) |
+| 5 | 메인 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 | ✅ 메인 V2 (#74) |
+| 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ⏳ 메인 V4 (#36) |
+| 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ⏳ 메인 V4 (#36) |
+| 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ⏳ 메인 V4 (#36) |
+| 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
 
 FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
@@ -482,16 +482,25 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 
-> ⚠️ 2차에서 가져온 코드는 `synchronize: true`입니다. TypeORM이 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 반드시 Flyway 전환(`synchronize: false`) 이후에 적용합니다.
+> ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (hotel · booking · payment는 전환 완료, 아래 「마이그레이션」 참고)
+>
+> Index는 위 표가 설계안이며 아직 마이그레이션에 넣지 않았습니다. 메인 DB V2는 FK만 적용했고, Index를 넣을 버전은 백엔드(김좌형)와 확인 중입니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
 
 ## 마이그레이션
 
-**현재:** 5개 서비스 모두 TypeORM `synchronize: true`, `logging: true`입니다(2차 코드). 주석에는 "Dev에서만"이라고 적혀 있지만 환경 구분 없이 적용됩니다.
+**현재 (2026-10-14):**
 
-**진행 상황 (2026-10-13, 담당: 백엔드 김좌형)**
-- **결제 DB (#35):** `synchronize: false` 전환 + Flyway 적용 완료(PR 예정). 마이그레이션 위치 `backend/apps/payment-service/migrations/`, 파일 이름 `V{번호}__{설명}.sql`
-- **예약 (#36):** 진행 중
-- **메인 DB:** 기준선(V1), FK·인덱스, user / auth / hotel `synchronize: false` 전환까지 백엔드에서 진행. 여러 서비스가 함께 쓰므로 마이그레이션은 공용 폴더로 따로 관리
+| 서비스 | `synchronize` | 스키마 관리 |
+|---|---|---|
+| hotel-service, booking-service | `false` | 메인 DB Flyway (`backend/migrations/`) |
+| payment-service | `false` | 결제 DB Flyway (`backend/apps/payment-service/migrations/`) |
+| user-service, auth-service | `true` (2차 코드 그대로) | 아직 TypeORM이 직접 관리. 전환 예정 |
+
+**진행 상황 (2026-10-14, 담당: 백엔드 김좌형)**
+- **결제 DB (#35, PR #63 merge):** V1~V3 적용 완료. 파일 이름 `V{번호}__{설명}.sql`
+- **메인 DB (#74, PR #79 merge):** V1 기준선 + V2 FK 1~5 적용 완료. hotel · booking `synchronize: false`. 메인 DB는 hotel · booking이 함께 쓰므로 공용 폴더 `backend/migrations/`에서 관리
+- **예약 (#36):** V3 · V4 진행 중 (Flyway는 버전 번호를 건너뛸 수 없어 V2 다음에 이어서 적용)
+- **user / auth:** `synchronize: false` 전환은 아직 (후순위)
 
 **목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
 
@@ -505,25 +514,25 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 **환경별 Flyway 실행 위치**
 | 환경 | 메인 DB | 결제 DB |
 |---|---|---|
-| 로컬 | docker compose의 Flyway 서비스 | docker compose의 Flyway 서비스 |
+| 로컬 | docker compose `main-db-migration` (서비스보다 먼저 실행) | docker compose의 Flyway 서비스 |
 | 온프레미스 클러스터 | 결정 중 (배포 전 Job 또는 파이프라인 단계, 김태균·김좌형) | 결정 중 |
 | AWS | 결정 중 (클러스터 배포 전 단계) | 결제 서버가 EC2 ASG라 **SSM Run Command**로 실행 후 Instance Refresh (아키텍처 그림 기준) |
 
 **메인 DB**
 | 버전 | 내용 |
 |---|---|
-| V1 | 현재 스키마 기준선 (`flyway baseline`) |
-| V2 | FK 1~5 + 기존 테이블 Index |
-| V3 | `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
-| V4 | `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
+| V1 | ✅ 기준선: hotels · rooms · facilities · room_images · room_availabilities · reservations · reservation_facilities 생성 (synchronize가 만들던 구조 그대로) |
+| V2 | ✅ FK 1~5 (Index는 확인 중) |
+| V3 | ⏳ `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
+| V4 | ⏳ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
 | V5 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 |
 
 **결제 DB**
 | 버전 | 내용 |
 |---|---|
-| V1 | `payments` 생성 (2차 구조) + 메인 DB에서 데이터 이전 |
-| V2 | `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
-| V3 | `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
+| V1 | ✅ `payments` 생성 (2차 구조). 메인 DB 데이터 이전은 생략 — 결제 DB를 만드는 시점에 결제 데이터가 쌓인 환경이 없음 |
+| V2 | ✅ `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
+| V3 | ✅ `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
 
 > 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`, `reservations(reservationId)`)을 써야 합니다.
 
