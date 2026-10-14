@@ -243,7 +243,7 @@ bootstrap                                  🔒 최초 1회
 
 | 문제 | 규칙 |
 |---|---|
-| 워커 SG → Main DB SG 처럼 스택을 넘나드는 SG 참조 | SG 와 SG 규칙은 **`30-security` 에서만** 만든다 ([보안 그룹 설계](보안-그룹-설계)) |
+| 워커 SG → Main DB SG 처럼 스택을 넘나드는 SG 참조 | SG 와 SG 규칙은 **`30-security` 에서만** 만든다 ([보안 그룹 계층 설계](보안-그룹-계층-설계)) |
 | 앱은 AMP endpoint 가 필요하고, 알람은 앱 리소스 이름이 필요함 | 수집 인프라(`21-observability-base`)는 앞, 알람(`90-observability-alarms`)은 맨 뒤 |
 | Runner 는 결제 ASG 에 Run Command / Instance Refresh 권한이 필요함 | IAM 은 ARN 대신 **태그 조건** (`aws:ResourceTag/Service = payment`) |
 | 인터페이스 엔드포인트는 SG 가 필요한데 SG 는 `30-security` 에서만 만들고, `20-network` 는 `30` 을 참조할 수 없음 | 엔드포인트를 **`44-payment-endpoints`** 로 분리 (SG 가 필요 없는 DNS Firewall 은 `20-network` 에 둠) |
