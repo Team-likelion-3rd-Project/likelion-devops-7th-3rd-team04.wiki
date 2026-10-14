@@ -106,6 +106,7 @@
 - 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다.
 - 컨트롤 플레인 3대를 AZ a · b · c에 나눠 배치해 AZ 하나가 장애 나도 etcd 쿼럼을 유지합니다.
 - kube-apiserver는 내부 NLB(`:6443`)를 단일 엔드포인트로 사용합니다.
+- 컨트롤 플레인 노드는 부팅 시 user-data가 Ansible을 실행해 CP-a init, CP-b·c join을 자동 수행합니다.
 - 워커 노드는 부팅 시 user-data로 join 토큰을 조회해 `kubeadm join`을 자동 수행합니다.
 - CNI는 Calico(VXLAN)를 사용합니다.
 - 파드는 ESO(External Secrets Operator)로 Secrets Manager의 값을 Kubernetes Secret으로 동기화합니다.
