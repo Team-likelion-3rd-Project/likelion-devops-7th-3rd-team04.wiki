@@ -9,6 +9,9 @@
 
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
+> **변경 이력**
+> - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
+
 이 문서 확인 시, 클로드코드로 제작한 두 문서 참고 바랍니다.
 (https://claude.ai/artifact/3cYV6MUEyJcLrGXi6Khqkc)
 (https://claude.ai/artifact/QN7hab9shEHywgYSGVbKrp)
@@ -41,29 +44,28 @@
 
 ## 1. Health Check
 
-⚠️ `/health/live`, `/health/ready` 같은 쿠버네티스 표준 probe 엔드포인트는 **아직 없습니다.** 대신 서비스별 `hello` 엔드포인트가 그 역할을 겸합니다.
+모든 서비스에 `GET /health`가 있습니다(LDP-29). docker compose `healthcheck`와 쿠버네티스 probe가 주기적으로 호출합니다.
+DB·Redis 같은 외부 의존성은 확인하지 않습니다 — DB가 잠깐 끊겼다고 모든 서비스가 한꺼번에 재시작되는 것을 막기 위함입니다.
 
-| 엔드포인트 | 대상 서비스 |
-|---|---|
-| `GET /api/users/hello` | UserService |
-| `GET /api/hotels/hello` | HotelService |
-| `GET /api/bookings/hello` | BookingService |
-| `GET /api/payments/hello` | PaymentService |
-| `GET /api/chat-bots/hello` | ChatBotService |
+| 서비스 | 헬스체크 주소 | 비고 |
+|---|---|---|
+| api-gateway | `GET http://<host>:3000/health` | 외부 공개 포트와 같음 |
+| pg-mock-service | `GET http://<host>:3007/health` | |
+| user / hotel / booking / payment / chat-bot / auth | `GET http://<host>:3101~3106/health` | gRPC 전용 서비스라 **gRPC 포트 + 100**에 헬스체크용 HTTP 포트를 따로 엶 (user 3101, hotel 3102, booking 3103, payment 3104, chat-bot 3105, auth 3106). 컨테이너·파드 내부 확인용이라 외부에 노출하지 않음 |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/hotels/hello"
+  --url "http://localhost:3000/health"
 ```
 
 **응답 (200 OK)**
 ```json
 {
-  "message": "Hotel Hello World!"
+  "status": "ok"
 }
 ```
 
-> **후속 과제**: 쿠버네티스 readiness/liveness probe용 `/health/live`, `/health/ready`를 api-gateway에 별도로 추가 권장(Night Audit 204번 참고).
+> 기존 서비스별 `GET /api/{service}/hello` 엔드포인트도 그대로 남아 있습니다(api-gateway → 각 서비스 gRPC 연결 확인용).
 
 ---
 
@@ -655,16 +657,35 @@ curl --request GET \
       "totalAmount": 400000,
       "status": "PENDING_PAYMENT",
       "guestCount": 2,
-      "hotelId": 1
+      "hotelId": 1,
+      "paymentDueAt": "2026-08-16T10:30:00Z",
+      "lastPaymentAttemptStatus": "FAILED"
     }
   ]
 }
 ```
 
+**예약 항목 필드 (5.1~5.3, 5.5, 5.6 공통)**
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `status` | string | 예약 상태 (아래 표) |
+| `paymentDueAt` | string \| null | 🆕 결제 마감 시각(예약 생성 + 30분, ISO 8601). 이 시각이 지나면 결제할 수 없고 만료 배치가 `EXPIRED`로 바꿈 |
+| `lastPaymentAttemptStatus` | string \| null | 🆕 가장 최근 결제 시도 상태 `REQUESTED`(결제창 진행 중) / `SUCCEEDED` / `FAILED`. 결제를 시도한 적 없으면 `null` |
+
+| 예약 `status` | 의미 | 재고 |
+|---|---|---|
+| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 `paymentDueAt` 전까지 재시도 가능 | 잡힘 |
+| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 |
+| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조, 최대 시도 5회 초과) | 반환 |
+| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 |
+| `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 |
+| `COMPLETED` | 체크아웃 완료 | - |
+
 ---
 
 ### 5.2 `POST /api/bookings` — 예약 생성
-인증 필요(User). hotel-service에 재고 확인+선점을 요청하고 `PENDING_PAYMENT`로 저장합니다.
+인증 필요(User). hotel-service에 재고 확인+선점을 요청하고 `PENDING_PAYMENT`로 저장합니다. 🆕 `paymentDueAt`을 생성 시각 + 30분으로 채웁니다.
 
 **요청 속성**
 
@@ -718,6 +739,8 @@ curl --request GET \
 
 **응답 (200 OK)**: 5.1과 동일한 형태(본인 예약만)
 
+> 🆕 결제 결과 화면은 결제 승인(5.9) 뒤 이 API를 **1초 간격, 최대 10초** 재조회해서 `status`가 `RESERVED`(완료) / `PAYMENT_FAILED`·`EXPIRED`(실패)로 바뀌는지 확인합니다. 결제 승인 응답은 즉시 오지만, 예약 확정은 결제 결과 이벤트(6.6)로 보통 1초 안에 따라옵니다.
+
 ---
 
 ### 5.4 `GET /api/bookings/hotels/{hotelId}/stats` — 호텔별 오늘자 예약 지표
@@ -758,6 +781,8 @@ curl --request GET \
 
 ### 5.6 `PUT /api/bookings/{reservationId}` — 예약 취소
 인증 필요(User). 요청 바디 없음. hotel-service에 재고 복구 + payment-service에 환불 요청.
+
+> 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태(`REFUND_REQUESTED` → `REFUNDED` / `REFUND_FAILED`)는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다.
 
 ```shell
 curl --request PUT \
@@ -805,12 +830,171 @@ curl --request GET \
 
 ---
 
+### 5.8 🆕 `POST /api/bookings/{reservationId}/payment-attempts` — 결제 준비
+인증 필요(User). 요청 바디 없음. 본인 예약만 가능합니다.
+
+"결제하기"를 누를 때 호출합니다. booking-service가 예약을 검증한 뒤 **결제 시도(`payment_attempts`)를 새로 기록**하고, 토스 결제창에 넘길 주문번호와 금액을 돌려줍니다.
+
+- 호출할 때마다 **새 시도와 새 `orderId`**가 만들어집니다. 재결제해도 토스 주문번호가 이전 시도와 충돌하지 않습니다.
+- 금액은 **서버가 예약 정보로 계산한 값**만 씁니다. 프론트는 받은 `amount`를 그대로 토스 결제창에 넘깁니다.
+- 멱등 키(`idempotency_key`)는 서버가 시도마다 만들어 결제 서버 호출에 씁니다. 프론트는 만들거나 보낼 필요가 없습니다.
+- 검증: 본인 예약 / 예약 `status = PENDING_PAYMENT` / `paymentDueAt` 이전 / 이 예약의 결제 시도 **5회 미만**
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `reservationId` | path | number | Y | 예약 PK |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/bookings/1/payment-attempts" \
+  --header "Authorization: Bearer <accessToken>"
+```
+
+**응답 (201 Created)**
+```json
+{
+  "orderId": "rsv1-9f2c4a7e1b3d",
+  "amount": 400000,
+  "orderName": "호텔 예약 #1",
+  "paymentDueAt": "2026-08-16T10:30:00Z"
+}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `orderId` | 이번 시도의 주문번호(`payment_attempts.pg_order_id`). 토스 규칙에 맞춰 영문·숫자·`-`·`_` 6~64자 |
+| `amount` | 결제 금액(원). 예약 `totalAmount` |
+| `orderName` | 토스 결제창에 표시할 주문명 |
+| `paymentDueAt` | 결제 마감 시각. 화면에 남은 시간 표시용 |
+
+**실패 응답** (형식은 5.10)
+
+| 상태 | `code` | 상황 |
+|---|---|---|
+| 403 | `NOT_RESERVATION_OWNER` | 본인 예약이 아님 |
+| 404 | `RESERVATION_NOT_FOUND` | 예약이 없음 |
+| 409 | `INVALID_RESERVATION_STATUS` | 예약이 `PENDING_PAYMENT`가 아님 (이미 결제·취소·만료 등) |
+| 409 | `PAYMENT_DUE_EXPIRED` | `paymentDueAt`이 지남 |
+| 409 | `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | 이 예약의 결제 시도가 이미 5회 |
+
+---
+
+### 5.9 🆕 `POST /api/bookings/{reservationId}/payment-attempts/confirm` — 결제 승인
+인증 필요(User). 본인 예약만 가능합니다.
+
+토스 결제창이 성공 URL(`/reservation/payment/success`)로 돌려보내면, 거기 붙어 온 `paymentKey`·`orderId`·`amount`를 **그대로** 보냅니다. booking-service가 시도와 금액을 대조한 뒤 payment-service에 승인을 요청하고(멱등 키 포함), 결과를 바로 돌려줍니다.
+
+- **금액이 5.8에서 받은 금액과 다르면 거절**합니다(위변조). 이 경우 재시도할 수 없고 예약이 `PAYMENT_FAILED`가 됩니다.
+- **같은 `orderId`로 다시 호출하면 처음 결과를 그대로** 돌려줍니다. 성공 화면 새로고침, 중복 클릭에도 결제는 1건입니다.
+- 결제 결과(승인·거절·확인 중)는 모두 **200**으로 내려가고 `result`로 구분합니다. 요청 자체가 잘못된 경우만 4xx입니다.
+- **MOCK 모드**: 결제 서버가 `PAYMENT_PROVIDER=MOCK`이면 토스 결제창 없이 이 API를 바로 호출합니다. 이때 `paymentKey`는 `mock_{orderId}`로 보내고, 서버는 pg-mock-service로 승인합니다(부하 테스트용). 프론트는 `VITE_PAYMENT_MODE`를 서버와 같은 값으로 맞춥니다.
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `reservationId` | path | number | Y | 예약 PK |
+| `paymentKey` | body | string | Y | 토스가 발급한 결제 키 (MOCK: `mock_{orderId}`) |
+| `orderId` | body | string | Y | 5.8에서 받은 주문번호 |
+| `amount` | body | number | Y | 5.8에서 받은 금액 |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/bookings/1/payment-attempts/confirm" \
+  --header "Authorization: Bearer <accessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{
+    "paymentKey": "tgen_20260816100003abcd",
+    "orderId": "rsv1-9f2c4a7e1b3d",
+    "amount": 400000
+  }'
+```
+
+**응답 (200 OK) — 승인**
+```json
+{
+  "result": "APPROVED",
+  "retryable": false,
+  "message": "결제가 승인되었습니다."
+}
+```
+
+**응답 (200 OK) — 거절 (재시도 가능)**
+```json
+{
+  "result": "FAILED",
+  "retryable": true,
+  "code": "PAYMENT_DECLINED",
+  "message": "카드 승인이 거절되었습니다. 다른 결제수단으로 다시 시도해 주세요."
+}
+```
+
+| `result` | 의미 | 화면 처리 |
+|---|---|---|
+| `APPROVED` | 결제 승인 완료 | "결제 확정 처리 중" → 5.3 재조회로 `RESERVED` 확인 후 완료 화면 |
+| `FAILED` + `retryable: true` | 카드 거절 등. 예약은 `PENDING_PAYMENT` 그대로 | "다시 결제하기" (5.8부터 다시, `paymentDueAt`까지) |
+| `FAILED` + `retryable: false` | 재시도 불가 (5번째 시도 실패 등). 예약이 `PAYMENT_FAILED`, 재고 반환 | 재시도 불가 안내 |
+| `UNKNOWN` | PG 응답 지연·타임아웃. 결제 서버가 토스 조회로 확정함 | "결제 확인 중", 결제 버튼 막기, 5.3 재조회 |
+| `PROCESSING` | 같은 주문이 이미 처리 중 | `UNKNOWN`과 같음 |
+
+`code` (`result: FAILED`일 때만)
+
+| `code` | `retryable` | 상황 |
+|---|---|---|
+| `PAYMENT_DECLINED` | true | 카드 거절·잔액 부족 등 PG가 거절 |
+| `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | false | 5번째 시도까지 실패 → 예약 `PAYMENT_FAILED` |
+
+**실패 응답** (형식은 5.10)
+
+| 상태 | `code` | 상황 |
+|---|---|---|
+| 400 | (ValidationPipe 기본) | 필수 값 누락·형식 오류 |
+| 403 | `NOT_RESERVATION_OWNER` | 본인 예약이 아님 |
+| 404 | `PAYMENT_ATTEMPT_NOT_FOUND` | 이 예약에 해당 `orderId` 시도가 없음 |
+| 409 | `AMOUNT_MISMATCH` | 금액이 5.8 응답과 다름 → 시도 `FAILED`, 예약 `PAYMENT_FAILED` (`retryable: false`) |
+| 409 | `INVALID_RESERVATION_STATUS` | 예약이 `PENDING_PAYMENT`가 아님 |
+| 409 | `PAYMENT_DUE_EXPIRED` | `paymentDueAt`이 지남 |
+
+---
+
+### 5.10 🆕 결제 API 실패 응답 형식 (5.8, 5.9)
+
+기존 NestJS 기본 형식에 `code`(오류 종류)와 `retryable`(같은 예약으로 다시 결제할 수 있는지)을 더합니다. 프론트는 `code`로 안내 문구를 고르고, `message`는 그대로 보여줘도 됩니다.
+
+```json
+{
+  "statusCode": 409,
+  "error": "Conflict",
+  "code": "PAYMENT_DUE_EXPIRED",
+  "message": "결제 가능 시간이 지났습니다. 예약을 다시 진행해 주세요.",
+  "retryable": false
+}
+```
+
+> `code` 목록은 #37(LDP-25) 구현과 프론트 연결(PR #86) 과정에서 추가될 수 있습니다. 바뀌면 이 표를 먼저 고칩니다.
+
+---
+
 ## 6. PaymentService API — 토스페이먼츠 연동 · 결제 VPC 분리 반영
 
 > **변경 요약**(2026-10-08 회의 확정): 결제는 별도 VPC(prod)/별도 VM+Tailscale ACL(dev)로 분리됩니다. 메인→결제는 PrivateLink로 직접 호출, 결제→메인은 새 연결 없이 **SQS 이벤트**만 발행합니다. 환불도 결제 요청과 동일하게 SQS 사용. 외부 PG 웹훅은 api-gateway가 아니라 **결제 VPC/VM 자체 ALB+WAF**(또는 dev는 API Gateway+Lambda+SQS 웹훅 큐)로 직접 받습니다.
 
-### 6.1 `POST /api/payments` — 결제 요청
+> 🆕 **결제 흐름 변경**(2026-10-13 합의): 사용자 결제는 **예약 쪽 API(5.8 결제 준비 → 토스 결제창 → 5.9 결제 승인)**로 진행합니다. 결제 시도 기록과 금액 검증을 booking-service가 맡기 때문입니다. 아래 6.3~6.5 조회 API는 그대로 씁니다.
+>
+> 결제 상태 `status` (6.3, 6.5 공통, 결제 DB `payments.status`)
+>
+> | 값 | 의미 |
+> |---|---|
+> | `PROCESSING` | 승인 요청 접수, PG 처리 중 |
+> | `APPROVED` | 승인 완료 (2차의 `paid`) |
+> | `FAILED` | PG 거절 |
+> | `UNKNOWN` | PG 응답 지연·타임아웃 — 토스 조회로 `APPROVED`/`FAILED` 확정 |
+> | `REFUND_REQUESTED` | 환불 요청, 처리 중 |
+> | `REFUND_FAILED` | 환불 실패 — 대사 배치가 재시도 |
+> | `REFUNDED` | 환불 완료 (2차의 `refunded`) |
+
+### 6.1 ⚠️ `POST /api/payments` — 결제 요청 (제거 예정)
 인증 필요(User).
+
+> ⚠️ **제거 예정**: 2차 방식(pg-mock 즉시 승인)입니다. 프론트는 새 흐름(5.8 → 5.9)으로 바뀌고 있고(PR #86), 새 흐름이 develop에 반영되면 이 API를 제거합니다. 새로 쓰지 마세요. 부하 테스트도 5.8 → 5.9 MOCK 모드로 바꿉니다.
 
 **요청 속성**
 
@@ -838,10 +1022,9 @@ curl --request POST \
   "approvalNumber": "12345678",
   "amount": 400000,
   "paymentMethod": "CARD",
-  "status": "paid",
+  "status": "APPROVED",
   "paidAt": "2026-08-16T10:00:03Z",
-  "userId": 1,
-  "provider": "TOSS"
+  "userId": 1
 }
 ```
 
@@ -913,13 +1096,15 @@ curl --request GET \
       "approvalNumber": "12345678",
       "amount": 400000,
       "paymentMethod": "CARD",
-      "status": "paid",
+      "status": "APPROVED",
       "paidAt": "2026-08-16T10:00:03Z",
       "userId": 1
     }
   ]
 }
 ```
+
+> `status`는 6장 머리의 7종입니다. 승인 전(`PROCESSING` 등) 결제는 `approvalNumber`, `paidAt`이 빈 문자열(`""`)로 내려옵니다.
 
 ---
 
@@ -956,36 +1141,38 @@ curl --request GET \
 
 ---
 
-### 6.6 서비스 간 이벤트 — SQS (REST 아님, 결제 → 메인 전용 통로)
+### 6.6 서비스 간 이벤트 — SQS FIFO (REST 아님, 결제 → 메인 전용 통로)
 
-| 이벤트 | 발행자 | 구독자 | 설명 |
-|---|---|---|---|
-| `PaymentCompleted` | payment-service | booking-service | 결제 승인/실패 결과 |
-| `PaymentRefunded` | payment-service | booking-service | 환불 처리 결과(2026-10-08 확정: 결제 요청과 동일 방식) |
+payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_outbox`에 이벤트를 기록하고, 발행기가 SQS FIFO로 보냅니다. booking-service는 받아서 `payment_result_inbox`에 기록한 뒤(같은 `eventId`는 한 번만 반영) 예약 상태를 바꿉니다. 🆕 이벤트 이름을 결제 DB·예약 DB 테이블에 정의된 4종으로 맞췄습니다.
 
-**PaymentCompleted 페이로드**
+| `eventType` | 발생 시점 | booking-service 처리 |
+|---|---|---|
+| `PAYMENT_APPROVED` | 결제 승인 | 예약 `PENDING_PAYMENT` → `RESERVED`, 시도 `SUCCEEDED` |
+| `PAYMENT_FAILED` | 결제 거절 (`retryable` 포함) | 시도 `FAILED`. 재시도 불가면 예약 → `PAYMENT_FAILED`, 재고 반환 |
+| `PAYMENT_REFUNDED` | 환불 완료 | 예약은 이미 `CANCELLED`. 환불 완료만 기록 |
+| `PAYMENT_REFUND_FAILED` | 환불 실패 | 알람 (결제 쪽 대사 배치가 재시도) |
+
+**페이로드 예시**
 ```json
 {
-  "eventId": "b3f1c2a0-...",
+  "eventId": "b3f1c2a0-7d4e-4c1a-9e2b-1f0a8c3d5e6f",
+  "eventType": "PAYMENT_APPROVED",
   "reservationId": 1,
   "paymentId": 1,
+  "orderId": "rsv1-9f2c4a7e1b3d",
   "amount": 400000,
-  "status": "APPROVED",
+  "retryable": false,
   "occurredAt": "2026-08-16T10:00:03Z"
 }
 ```
 
-**PaymentRefunded 페이로드**
-```json
-{
-  "eventId": "a7e4d9f1-...",
-  "reservationId": 1,
-  "paymentId": 1,
-  "refunded": true
-}
-```
+| 항목 | 값 |
+|---|---|
+| FIFO 그룹 ID (`MessageGroupId`) | `reservationId` — 같은 예약의 이벤트는 순서대로 처리 |
+| 중복 제거 ID (`MessageDeduplicationId`) | `eventId` (`payment_outbox.event_id`) |
+| `orderId` | booking-service가 어느 결제 시도(`payment_attempts`)의 결과인지 찾는 데 씀. 환불 이벤트는 없을 수 있음 |
 
-> 웹훅 큐·결제완료 이벤트 큐 각각 **DLQ(재시도 초과 큐)**를 둬서, 반복 실패한 메시지가 유실되지 않고 별도로 쌓이게 합니다.
+> 페이로드 필드는 #39(LDP-26) 구현 때 확정합니다. 웹훅 큐·결제결과 큐 각각 **DLQ(재시도 초과 큐)**를 둬서, 반복 실패한 메시지가 유실되지 않고 별도로 쌓이게 합니다.
 
 ---
 
@@ -1053,7 +1240,7 @@ curl --request GET \
 | 401 | Unauthorized | 토큰 없음/만료, 비밀번호 불일치 |
 | 403 | Forbidden | 본인 소유 아님, 관리자 권한 없음 |
 | 404 | Not Found | 존재하지 않는 리소스(회원/호텔/객실/예약/결제) |
-| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약) |
+| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약), 🆕 결제 마감 경과·결제 시도 5회 초과·금액 불일치 |
 | 429 | Too Many Requests | 챗봇 메시지 전송 제한(IP당 분당 10회) |
 | 500 | Internal Server Error | 마이크로서비스 간 통신 장애 등 |
 | 502 | Bad Gateway | PG 서버 호출/승인 실패 |
@@ -1062,7 +1249,9 @@ curl --request GET \
 
 ## 9. 후속 논의 항목
 - 전역 예외 필터 도입 — 공통 규칙(`{error, code}`)과 실제 구현(`{statusCode, message, error}`) 불일치 해소
-- `/health/live`, `/health/ready` 전용 엔드포인트 추가 (쿠버네티스 probe용)
+- ~~`/health/live`, `/health/ready` 전용 엔드포인트 추가~~ → 전 서비스 `GET /health`로 반영 완료(1장, LDP-29). liveness/readiness 분리는 필요해지면 검토
+- 🆕 토스 결제위젯 연동 시 `customerKey`(고객 식별 키)를 5.8 응답에 추가할지 결정 (테스트 키 발급 후)
+- 🆕 새 결제 흐름 반영 후 6.1 `POST /api/payments` 제거
 - 결제 웹훅 수신 엔드포인트의 실제 공개 주소(dev: API Gateway+Lambda, prod: 결제 VPC ALB+WAF) 확정 후 6.2 URL 갱신
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
