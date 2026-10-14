@@ -189,8 +189,8 @@ erDiagram
     int amount "브라우저 금액과 비교"
     enum status "REQUESTED / SUCCEEDED / FAILED"
     varchar failure_reason "NULL 가능"
-    datetime created_at
-    datetime updated_at
+    datetime createdAt
+    datetime updatedAt
   }
   payment_result_inbox {
     bigint inbox_id PK "🆕"
@@ -459,9 +459,9 @@ ALTER TABLE payments
 | 3 | 메인 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) | ✅ 메인 V2 (#74) |
 | 4 | 메인 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 | ✅ 메인 V2 (#74) |
 | 5 | 메인 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 | ✅ 메인 V2 (#74) |
-| 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ⏳ 메인 V4 (#36) |
-| 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ⏳ 메인 V4 (#36) |
-| 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ⏳ 메인 V4 (#36) |
+| 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ✅ 메인 V4 (#36) |
+| 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ✅ 메인 V4 (#36) |
+| 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ✅ 메인 V4 (#36) |
 | 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
 
 FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
@@ -484,7 +484,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (hotel · booking · payment는 전환 완료, 아래 「마이그레이션」 참고)
 >
-> Index는 위 표가 설계안입니다. 메인 DB V2는 FK만 적용했고, `reservations(user_id)`·(`room_id`, `check_in_date`)는 **V5**(#85)에서 추가합니다. 나머지 신규 테이블 Index는 각 테이블을 만드는 버전에서 함께 적용합니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
+> Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2·V3에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
 
 ## 마이그레이션
 
@@ -499,7 +499,8 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 **진행 상황 (2026-10-14, 담당: 백엔드 김좌형)**
 - **결제 DB (#35, PR #63 merge):** V1~V3 적용 완료. 파일 이름 `V{번호}__{설명}.sql`
 - **메인 DB (#74, PR #79 merge):** V1 기준선 + V2 FK 1~5 적용 완료. hotel · booking `synchronize: false`. 메인 DB는 hotel · booking이 함께 쓰므로 공용 폴더 `backend/migrations/`에서 관리
-- **예약 (#36):** V3 · V4 진행 중 (Flyway는 버전 번호를 건너뛸 수 없어 V2 다음에 이어서 적용)
+- **예약 (#36):** V3 · V4 적용 완료
+- **Index 보강 (#85, PR #88):** V5 적용 완료 — 메인 DB 설계의 FK 8개 · Index 모두 반영
 - **user / auth:** `synchronize: false` 전환은 아직 (후순위)
 
 **목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
@@ -523,9 +524,9 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 |---|---|
 | V1 | ✅ 기준선: hotels · rooms · facilities · room_images · room_availabilities · reservations · reservation_facilities 생성 (synchronize가 만들던 구조 그대로) |
 | V2 | ✅ FK 1~5 (Index는 V5로 분리) |
-| V3 | ⏳ `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
-| V4 | ⏳ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
-| V5 | 🔄 `reservations(user_id)`, `reservations(room_id, check_in_date)` Index 추가 (#85) |
+| V3 | ✅ `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
+| V4 | ✅ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
+| V5 | ✅ `reservations(user_id)`, `reservations(room_id, check_in_date)` Index 추가 (#85) |
 | V6 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 (번호는 진행 순서에 따라 조정) |
 
 **결제 DB**
