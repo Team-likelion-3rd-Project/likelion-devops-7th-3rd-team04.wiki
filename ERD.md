@@ -484,7 +484,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (hotel · booking · payment는 전환 완료, 아래 「마이그레이션」 참고)
 >
-> Index는 위 표가 설계안이며 아직 마이그레이션에 넣지 않았습니다. 메인 DB V2는 FK만 적용했고, Index를 넣을 버전은 백엔드(김좌형)와 확인 중입니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
+> Index는 위 표가 설계안입니다. 메인 DB V2는 FK만 적용했고, `reservations(user_id)`·(`room_id`, `check_in_date`)는 **V5**(#85)에서 추가합니다. 나머지 신규 테이블 Index는 각 테이블을 만드는 버전에서 함께 적용합니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
 
 ## 마이그레이션
 
@@ -522,10 +522,11 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 버전 | 내용 |
 |---|---|
 | V1 | ✅ 기준선: hotels · rooms · facilities · room_images · room_availabilities · reservations · reservation_facilities 생성 (synchronize가 만들던 구조 그대로) |
-| V2 | ✅ FK 1~5 (Index는 확인 중) |
+| V2 | ✅ FK 1~5 (Index는 V5로 분리) |
 | V3 | ⏳ `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
 | V4 | ⏳ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
-| V5 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 |
+| V5 | 🔄 `reservations(user_id)`, `reservations(room_id, check_in_date)` Index 추가 (#85) |
+| V6 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 (번호는 진행 순서에 따라 조정) |
 
 **결제 DB**
 | 버전 | 내용 |
