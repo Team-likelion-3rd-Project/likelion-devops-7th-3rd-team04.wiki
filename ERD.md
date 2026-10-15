@@ -167,7 +167,7 @@ erDiagram
     int guest_count
     int total_amount "스냅샷"
     enum status "✏️ PAYMENT_FAILED, EXPIRED 추가"
-    datetime payment_due_at "🆕 생성 + 30분"
+    datetime payment_due_at "🆕 생성 + 30분, NULL 가능"
     datetime createdAt
     datetime updatedAt
   }
@@ -488,26 +488,26 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 ## 마이그레이션
 
-**현재 (2026-10-14):**
+**현재 (2026-10-15):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
-| hotel-service, booking-service | `false` | 메인 DB Flyway (`backend/migrations/`) |
+| hotel-service, booking-service, user-service, auth-service | `false` | 메인 DB Flyway (`backend/migrations/`) |
 | payment-service | `false` | 결제 DB Flyway (`backend/apps/payment-service/migrations/`) |
-| user-service, auth-service | `true` (2차 코드 그대로) | 아직 TypeORM이 직접 관리. 전환 예정 |
 
-**진행 상황 (2026-10-14, 담당: 백엔드 김좌형)**
+**진행 상황 (2026-10-15, 담당: 백엔드 김좌형)**
 - **결제 DB (#35, PR #63 merge):** V1~V3 적용 완료. 파일 이름 `V{번호}__{설명}.sql`
 - **메인 DB (#74, PR #79 merge):** V1 기준선 + V2 FK 1~5 적용 완료. hotel · booking `synchronize: false`. 메인 DB는 hotel · booking이 함께 쓰므로 공용 폴더 `backend/migrations/`에서 관리
 - **예약 (#36):** V3 · V4 적용 완료
 - **Index 보강 (#85, PR #88):** V5 적용 완료 — 메인 DB 설계의 FK 8개 · Index 모두 반영
-- **user / auth:** `synchronize: false` 전환은 아직 (후순위)
+- **user / auth (#102, PR #106 merge):** V6 기준선(users · deleted_user · admins · credentials · admin_credentials) + `synchronize: false`. 서비스 경계를 넘는 참조(`credentials.userId` 등)는 원칙대로 FK 없음
+- **seed (`backend/scripts/seed.ts`):** Flyway가 만든 테이블에 `synchronize: false`로 데이터만 넣음. 여러 번 실행해도 안전(이미 있으면 건너뜀)
 
 **목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
 
 | 순서 | 단계 | 내용 |
 |---|---|---|
-| 0 | 사전 점검 | 고아 데이터(`LEFT JOIN ... WHERE 부모 IS NULL`)와 UNIQUE 대상 중복값 확인 |
+| 0 | 사전 점검 | 고아 데이터·UNIQUE 중복값 확인 → dev DB는 Flyway 기준으로 새로 만들기로 해서(10-15) 생략. 로컬 DB로 ERD와 실제 구조 일치 확인(10-15) |
 | 1 | db-migration | Flyway로 스키마를 먼저 적용. 실패하면 배포 중단 (실행 위치는 아래 표) |
 | 2 | db-seed (dev 전용) | 기존 `seed.ts`로 샘플 데이터 입력 (여러 번 실행해도 결과가 같게) |
 | 3 | 서비스 배포 | `synchronize: false` |
@@ -516,7 +516,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 환경 | 메인 DB | 결제 DB |
 |---|---|---|
 | 로컬 | docker compose `main-db-migration` (서비스보다 먼저 실행) | docker compose의 Flyway 서비스 |
-| 온프레미스 클러스터 | 결정 중 (배포 전 Job 또는 파이프라인 단계, 김태균·김좌형) | 결정 중 |
+| 온프레미스 클러스터 | Helm 배포 전 Job으로 추가 중 (김태균, `backend/migrations/Dockerfile` 이미지) | ✅ Helm 배포 전 Job `payment-db-migration` (실패 시 배포 중단) |
 | AWS | 결정 중 (클러스터 배포 전 단계) | 결제 서버가 EC2 ASG라 **SSM Run Command**로 실행 후 Instance Refresh (아키텍처 그림 기준) |
 
 **메인 DB**
@@ -527,7 +527,9 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V3 | ✅ `reservations`: status enum에 `PAYMENT_FAILED`·`EXPIRED` 추가, `payment_due_at` 추가 (기존 행은 `createdAt + 30분`으로 채움), (`status`, `payment_due_at`) Index |
 | V4 | ✅ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
 | V5 | ✅ `reservations(user_id)`, `reservations(room_id, check_in_date)` Index 추가 (#85) |
-| V6 | 결제 DB로 이전이 끝난 뒤 메인 DB의 `payments` 삭제 (번호는 진행 순서에 따라 조정) |
+| V6 | ✅ user/auth 기준선: users · deleted_user · admins · credentials · admin_credentials 생성 (synchronize가 만들던 구조 그대로, UNIQUE 이름만 정리) (#102) |
+
+> 원래 V6 자리에 계획했던 "메인 DB의 `payments` 삭제"는 필요 없어졌습니다. Flyway 기준선(V1)이 메인 DB에 `payments`를 만들지 않고, dev DB도 Flyway 기준으로 새로 만들기 때문입니다.
 
 **결제 DB**
 | 버전 | 내용 |
