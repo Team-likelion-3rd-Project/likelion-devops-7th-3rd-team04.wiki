@@ -155,13 +155,13 @@
 | 항목 | 설정 |
 | --- | --- |
 | 실행 | 개발자 PC(Tailscale 연결)에서 `npm run dev` → `http://localhost:5173` |
-| API 호출 | Vite 개발 서버의 `/api` 프록시 → `http://control-plane.<tailnet>.ts.net:30080` (Traefik NodePort → api-gateway) |
+| API 호출 | Vite 개발 서버의 `/api` 프록시 → `http://k8s-control-plane.<tailnet>.ts.net:30080` (Traefik NodePort → api-gateway). 컨트롤 플레인의 Tailscale 이름은 Ansible inventory `node_name`으로 정해져 바뀔 수 있으니 `tailscale status`로 확인 (10-15 재구성 때 `control-plane` → `k8s-control-plane`, #114) |
 | 설정 파일 | `.env.development.local` (git 미추적) — `frontend/.env.example`을 복사해 `VITE_DEV_API_PROXY` 지정, `VITE_API_URL`은 비워 둠 (#70) |
 | 결제 화면 | 토스 결제위젯 SDK + 테스트 클라이언트 키 |
 | 임시 화면 공유 | 필요할 때만 `tailscale serve` |
 | PR 검증 | GitHub Actions에서 lint · build |
 
-- `localhost:5173` → `control-plane.<tailnet>.ts.net:30080`을 직접 호출하면 서로 다른 사이트라 Refresh Token 쿠키(`SameSite=Lax`)가 저장·전송되지 않습니다. 그래서 Vite 개발 서버가 `/api` 요청을 대신 전달하는 방식으로, 브라우저 입장에서는 같은 출처(`localhost`)로 호출합니다. 이 경우 백엔드 dev 설정에 CORS 허용이 필요하지 않습니다.
+- `localhost:5173` → `k8s-control-plane.<tailnet>.ts.net:30080`을 직접 호출하면 서로 다른 사이트라 Refresh Token 쿠키(`SameSite=Lax`)가 저장·전송되지 않습니다. 그래서 Vite 개발 서버가 `/api` 요청을 대신 전달하는 방식으로, 브라우저 입장에서는 같은 출처(`localhost`)로 호출합니다. 이 경우 백엔드 dev 설정에 CORS 허용이 필요하지 않습니다.
 
 ### 클라우드 (AWS · EC2 + kubeadm)
 
