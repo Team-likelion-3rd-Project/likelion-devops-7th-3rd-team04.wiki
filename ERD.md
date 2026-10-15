@@ -482,7 +482,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 
-> ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (hotel · booking · payment는 전환 완료, 아래 「마이그레이션」 참고)
+> ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
 > Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2·V3에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
 
