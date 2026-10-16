@@ -90,8 +90,8 @@ flowchart LR
 | R-03 | 객실예약 (3) 옵션 선택 | `/reservation/options` | RootLayout | 회원 | `pages/ReservationOptionsPage.tsx` |
 | R-04 | 객실예약 (4) 예약 완료 | `/reservation/complete/:reservationId` | RootLayout | 회원 | `pages/ReservationCompletePage.tsx` |
 | P-01 | 결제 모달 | (모달) | – | 회원 | `components/reservation/PaymentModal.tsx` |
-| P-02 | 결제 완료 모달 → 🔄 결제 결과 화면으로 대체 예정 (PR #86) | (모달) → `/reservation/payment/success` | RootLayout | 회원 | `components/reservation/PaymentCompleteModal.tsx` → `pages/PaymentSuccessPage.tsx` |
-| P-03 | 🔄 결제 실패·취소 (PR #86) | `/reservation/payment/fail` | RootLayout | 회원 | `pages/PaymentFailPage.tsx` |
+| P-02 | 결제 결과 (2차 결제 완료 모달을 대체) | `/reservation/payment/success` | RootLayout | 회원 | `pages/PaymentSuccessPage.tsx` |
+| P-03 | 결제 실패·취소 | `/reservation/payment/fail` | RootLayout | 회원 | `pages/PaymentFailPage.tsx` |
 | M-01 | 내 정보 수정 | `/mypage` | AccountLayout | 회원 | `pages/MyPage.tsx` |
 | M-02 | 비밀번호 변경 | `/mypage/password` | AccountLayout | 회원 | `pages/ChangePasswordPage.tsx` |
 | M-03 | 회원 탈퇴 | `/mypage/withdraw` | AccountLayout | 회원 | `pages/WithdrawPage.tsx` |
@@ -462,7 +462,7 @@ flowchart LR
     C -.이전.-> B
 ```
 
-> 결제 흐름은 3차에서 **결제 준비 → (토스 결제위젯) → 승인 → 결과 화면** 으로 바뀝니다 (#82, PR #86 — backend 결제 API 연결 후 merge). 위 그림은 3차 기준입니다.
+> 결제 흐름은 3차에서 **결제 준비 → (토스 결제위젯) → 승인 → 결과 화면** 으로 바뀝니다 (#82, PR #86 — 10-16 merge, LDP-25·26 결제 API 연결). 위 그림은 3차 기준입니다.
 
 모든 예약 화면 상단에는 공통으로 **`객실예약` 제목 + 4단계 진행 표시(ReservationSteps)** 가 노출됩니다.
 
@@ -603,7 +603,7 @@ flowchart LR
 
 R-04 예약 완료, M-05 예약 상세, M-06 결제 대기 화면에서 공통으로 사용됩니다.
 
-> 🔄 **3차 변경 (#82, PR #86 — backend 결제 API 연결 후 merge):** 2차의 "결제수단 선택 → 결제 API 한 번 호출 → 결제 완료 모달" 방식이 아래 흐름으로 바뀝니다. merge 전까지 develop은 2차 방식입니다.
+> **3차 변경 (#82, PR #86 — 10-16 merge):** 2차의 "결제수단 선택 → 결제 API 한 번 호출 → 결제 완료 모달" 방식을 아래 흐름으로 바꿨습니다. 결제 결과는 결제 서버 → SQS → 예약 서비스로 비동기 전달되어(LDP-26), 결과 화면이 예약 확정(RESERVED)을 다시 확인한 뒤 완료를 표시합니다.
 >
 > 결제 준비(`POST /api/bookings/{id}/payment-attempts`) → 토스 결제위젯(MOCK이면 생략) → 결제 결과 화면에서 승인(`.../payment-attempts/confirm`) → 결과 표시
 
@@ -651,7 +651,7 @@ R-04 예약 완료, M-05 예약 상세, M-06 결제 대기 화면에서 공통�
 | (5) | 결제 결과 | 승인 요청 후 결과별 표시. `APPROVED` 완료 / `FAILED` 실패(재시도 가능하면 `다시 결제하기`) / `UNKNOWN`·`PROCESSING` 은 1초 간격 최대 10초 다시 확인 후 "확정 처리 중" 안내 (중복 결제 방지) |
 | (6) | 결제 실패·취소 | 토스 결제창에서 취소(`PAY_PROCESS_CANCELED`)하거나 실패해 돌아온 경우. 예약은 결제 대기 상태 유지 |
 
-> 화면 개발용 설정: `VITE_PAYMENT_MODE`(MOCK/TOSS), `VITE_PAYMENT_FAKE_RESULT`(backend 결제 API 준비 전 가짜 응답). 자세한 내용은 `frontend/.env.example`
+> 화면 개발용 설정: `VITE_PAYMENT_MODE`(MOCK/TOSS), `VITE_PAYMENT_FAKE_RESULT`(backend 없이 결과 화면만 볼 때, 평소 비움). 자세한 내용은 `frontend/.env.example`
 
 ---
 
