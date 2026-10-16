@@ -131,6 +131,7 @@ erDiagram
     int hotel_id FK
     varchar name
     int capacity
+    int total_count "🆕 V8 객실 타입별 보유 수량, 기본 1"
     text description "NULL 가능"
     datetime createdAt
     datetime updatedAt
@@ -155,7 +156,8 @@ erDiagram
     int room_id PK, FK
     date date PK
     int price
-    boolean is_available "기본 true"
+    boolean is_available "✏️ V8 관리자 판매 중지 전용 (1 = 판매 중)"
+    int booked_count "🆕 V8 예약된 수, 남은 방 = total_count - booked_count"
   }
   reservations {
     int reservationId PK
@@ -189,6 +191,7 @@ erDiagram
     int amount "브라우저 금액과 비교"
     enum status "REQUESTED / SUCCEEDED / FAILED"
     varchar failure_reason "NULL 가능"
+    datetime confirm_requested_at "🆕 V7 승인 요청 시각, NULL 가능"
     datetime createdAt
     datetime updatedAt
   }
@@ -332,6 +335,15 @@ stateDiagram-v2
 ### 결제 시도 `payment_attempts.status`
 `REQUESTED` → `SUCCEEDED` 또는 `FAILED`
 
+예약 응답의 `lastPaymentAttemptStatus`는 DB 상태에 승인 요청 시각(`confirm_requested_at`, V7 · #129)을 더해 정합니다. DB 상태 enum은 그대로입니다.
+
+| 상황 | DB `status` | `confirm_requested_at` | 응답 `lastPaymentAttemptStatus` | 화면 |
+|---|---|---|---|---|
+| 결제 준비만 함 (토스 결제창 닫기 등) | `REQUESTED` | NULL | `REQUESTED` | 다시 결제 가능 |
+| 승인 요청 후 결과 확인 중 (10분 이내) | `REQUESTED` | 있음 | `CONFIRMING` | 결제 버튼 막기 |
+| 승인 요청 후 10분 경과 | `REQUESTED` | 있음 | `REQUESTED` | 다시 결제 가능 (이중 승인은 `ALREADY_PAID`로 자동 취소) |
+| 결과 확정 | `SUCCEEDED` / `FAILED` | 있음 | 같음 | - |
+
 ## 결제 흐름과 테이블
 
 ### 정상 승인
@@ -415,10 +427,10 @@ sequenceDiagram
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
 | `hotels` | `hotelId` | - | |
-| `rooms` | `roomId` | `hotel_id` → hotels (FK) | |
+| `rooms` | `roomId` | `hotel_id` → hotels (FK) | 한 줄 = 객실 타입, `total_count` = 보유 수량 (V8) |
 | `room_images` | `imageId` | `room_id` → rooms (FK) | 이미지를 base64로 `longtext`에 저장 → DB가 커짐. S3 이전 후보 |
 | `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
-| `room_availabilities` | (`room_id`, `date`) 복합 PK | `room_id` → rooms (FK) | 날짜별 재고와 요금 |
+| `room_availabilities` | (`room_id`, `date`) 복합 PK | `room_id` → rooms (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `rooms.total_count - booked_count` (V8, #132) |
 
 ### 예약 (booking-service)
 
@@ -528,6 +540,8 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V4 | ✅ `payment_attempts`, `payment_result_inbox` 생성 (FK 6~8) |
 | V5 | ✅ `reservations(user_id)`, `reservations(room_id, check_in_date)` Index 추가 (#85) |
 | V6 | ✅ user/auth 기준선: users · deleted_user · admins · credentials · admin_credentials 생성 (synchronize가 만들던 구조 그대로, UNIQUE 이름만 정리) (#102) |
+| V7 | ✅ `payment_attempts.confirm_requested_at` 추가 — 승인 요청 시각으로 "결과 확인 중(CONFIRMING)"과 "결제 준비만 함" 구분 (#128, PR #129) |
+| V8 | ✅ `rooms.total_count`(보유 수량), `room_availabilities.booked_count`(예약 수) 추가, `is_available` = 판매 중지 전용 (#109, PR #132) |
 
 > 원래 V6 자리에 계획했던 "메인 DB의 `payments` 삭제"는 필요 없어졌습니다. Flyway 기준선(V1)이 메인 DB에 `payments`를 만들지 않고, dev DB도 Flyway 기준으로 새로 만들기 때문입니다.
 
@@ -569,7 +583,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - **캐시 저장소:** Redis → Valkey
 
 **확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
-- [ ] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조. M2 Flyway baseline 작업에서 진행
+- [x] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조 → 10-15 로컬 DB(V1~V5)로 확인, 모두 일치
 - [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
 
 **후보 (3차 범위 미정)**
@@ -577,4 +591,4 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - `policies` (이용·환불 규정, F14·F15): 지금은 프론트에 하드코딩
 - 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
 - `room_images` → S3 이전, 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
-- `room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함
+- ~~`room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함~~ → V8(#132)에서 해결: 예약은 `booked_count`, 판매 중지는 `is_available`
