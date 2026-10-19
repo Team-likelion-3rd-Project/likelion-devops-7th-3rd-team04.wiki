@@ -3,7 +3,8 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19)
+> **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
 1. [설계 원칙](#설계-원칙)
@@ -24,7 +25,7 @@
 ## 설계 원칙
 
 1. **FK는 같은 서비스가 가진 테이블끼리만 겁니다.**
-   - 서비스 경계를 넘는 참조(`user_id`, `room_id`, `reservation_id`(결제 쪽))는 FK 없이 정수 컬럼으로만 저장합니다.
+   - 서비스 경계를 넘는 참조(`user_id`, `room_type_id`·`room_id`(예약 쪽), `reservation_id`(결제 쪽))는 FK 없이 정수 컬럼으로만 저장합니다.
    - 정합성은 gRPC/PrivateLink 호출 시 검증, 그리고 대사 배치로 지킵니다.
    - 이렇게 해야 결제 DB처럼 서비스별로 DB를 쪼개도 깨지지 않습니다.
 2. **스냅샷:** 예약 시점의 값(`hotel_id`, `total_amount`, `facility_name`)은 복사해서 저장합니다. 원본이 바뀌어도 지난 예약은 바뀌지 않습니다.
@@ -39,7 +40,7 @@ flowchart LR
   subgraph MAIN["메인 DB (MariaDB · hotel_service)"]
     U["user-service<br/>users · deleted_user · admins"]
     A["auth-service<br/>credentials · admin_credentials"]
-    H["hotel-service<br/>hotels · rooms · room_images<br/>facilities · room_availabilities"]
+    H["hotel-service<br/>hotels · ✏️ room_types · 🆕 rooms(호실)<br/>room_images · facilities · room_availabilities"]
     B["booking-service<br/>reservations · reservation_facilities<br/>🆕 payment_attempts · 🆕 payment_result_inbox"]
   end
   subgraph PAY["결제 DB (온프레미스: 메인 DB VM에 별도 DB / AWS: 별도 RDS)"]
@@ -126,21 +127,31 @@ erDiagram
     datetime createdAt
     datetime updatedAt
   }
-  rooms {
-    int roomId PK
+  room_types {
+    int room_type_id PK "✏️ LDP-82 (기존 rooms.roomId)"
     int hotel_id FK
-    varchar name
+    varchar name "디럭스 더블룸 등"
     int capacity
-    int total_count "🆕 V8 객실 타입별 보유 수량, 기본 1, CHECK >= 1"
+    int total_count "보유 수량 = ACTIVE 호실 수, CHECK >= 0"
     text description "NULL 가능"
+    datetime createdAt
+    datetime updatedAt
+  }
+  rooms {
+    int room_id PK "🆕 LDP-82 실제 호실"
+    int room_type_id FK
+    int hotel_id "방 번호 중복 검사용"
+    varchar room_number "101"
+    int floor "NULL 가능"
+    enum status "ACTIVE / OUT_OF_SERVICE"
     datetime createdAt
     datetime updatedAt
   }
   room_images {
     int imageId PK
-    int room_id FK
+    int room_type_id FK "✏️ LDP-82 (기존 room_id)"
     varchar mime_type
-    longtext image_base64 "개선 후보: S3 이전"
+    varchar object_key "🆕 LDP-82 저장소 경로 (기존 image_base64 삭제)"
     int sort_order "0 = 대표 사진"
     datetime createdAt
   }
@@ -153,7 +164,7 @@ erDiagram
     datetime updatedAt
   }
   room_availabilities {
-    int room_id PK, FK
+    int room_type_id PK, FK "✏️ LDP-82 (기존 room_id)"
     date date PK
     int price
     boolean is_available "✏️ V8 관리자 판매 중지 전용 (1 = 판매 중)"
@@ -162,7 +173,8 @@ erDiagram
   reservations {
     int reservationId PK
     int user_id "users.id 참조"
-    int room_id "rooms.roomId 참조"
+    int room_type_id "✏️ LDP-82 예약한 객실 종류, room_types 참조"
+    int room_id "🆕 LDP-82 배정된 호실, NULL = 배정 전, rooms 참조"
     int hotel_id "스냅샷, NULL 가능"
     date check_in_date
     date check_out_date
@@ -207,10 +219,11 @@ erDiagram
     datetime processed_at "NULL = 미처리"
   }
 
-  hotels ||--o{ rooms : "RESTRICT"
+  hotels ||--o{ room_types : "RESTRICT"
+  room_types ||--o{ rooms : "RESTRICT"
   hotels ||--o{ facilities : "RESTRICT"
-  rooms ||--o{ room_images : "CASCADE"
-  rooms ||--o{ room_availabilities : "CASCADE"
+  room_types ||--o{ room_images : "CASCADE"
+  room_types ||--o{ room_availabilities : "CASCADE"
   reservations ||--o{ reservation_facilities : "RESTRICT"
   reservations ||--o{ payment_attempts : "RESTRICT"
   reservations ||--o{ payment_result_inbox : "RESTRICT"
@@ -219,10 +232,33 @@ erDiagram
   users ||..o| credentials : "참조"
   admins ||..o| admin_credentials : "참조"
   users ||..o{ reservations : "참조"
-  rooms ||..o{ reservations : "참조"
+  room_types ||..o{ reservations : "참조 (예약한 종류)"
+  rooms |o..o{ reservations : "참조 (배정된 호실)"
   facilities ||..o{ reservation_facilities : "참조"
   users ||..o| deleted_user : "탈퇴 시 복사"
 ```
+
+### 🆕 객실 구조 이름 대응 (LDP-82)
+
+LDP-62(V8)부터 `rooms` 한 줄은 실제 방이 아니라 **객실 종류**인데 이름은 그대로라서, 호실(실제 방)을 추가하면 "room"이 두 가지 뜻으로 섞입니다. 그래서 **객실 종류 = `room_type`, 실제 방 = `room`**으로 이름을 나눕니다.
+
+| 변경 전 (V8 기준 실제 DB) | 변경 후 (확정) | 의미 |
+|---|---|---|
+| `rooms` (`roomId`) | ✏️ `room_types` (`room_type_id`) | 객실 종류 (디럭스 더블룸 등) + 보유 수량 |
+| - | 🆕 `rooms` (`room_id`) | 실제 호실 (101호 등) |
+| `reservations.room_id` | ✏️ `reservations.room_type_id` | 예약한 객실 종류 |
+| - | 🆕 `reservations.room_id` | 배정된 호실 (직원이 나중에 배정, 배정 전 NULL) |
+| `room_images.room_id` | ✏️ `room_images.room_type_id` | 사진은 객실 종류 기준 |
+| `room_images.image_base64` | ✏️ `room_images.object_key` | 이미지 파일은 저장소(dev MinIO · prod S3)에 두고 경로만 저장. 주소 앞부분은 환경변수 |
+| `room_availabilities.room_id` | ✏️ `room_availabilities.room_type_id` | 날짜별 재고는 객실 종류 기준 |
+| `rooms.total_count` (직접 입력) | `room_types.total_count` (**ACTIVE 호실 수**) | 호실을 추가·점검·삭제할 때 같이 갱신. 직접 입력하지 않음 |
+
+**확정된 규칙**
+- 예약할 때는 **객실 종류의 재고만** 차감합니다(LDP-62 그대로). 호실은 **자동 배정하지 않고** 직원이 나중에 배정·변경합니다.
+- 같은 호실·겹치는 기간에 두 예약을 배정할 수 없습니다.
+- 호실 점검(`OUT_OF_SERVICE`)은 방 단위, 날짜별 판매 중지(`room_availabilities.is_available`)는 객실 종류 단위로 따로 둡니다.
+- 호실을 점검·삭제해서 `total_count`가 줄 때, 오늘 이후 어느 날이든 `booked_count`가 새 값보다 크면 거절합니다(오버부킹 방지).
+- `reservations.room_id`는 서비스 경계(호실 = hotel-service, 예약 = booking-service)라 FK 없이 번호만 저장합니다.
 
 ## 결제 DB ERD
 
@@ -347,9 +383,9 @@ stateDiagram-v2
 
 ### 🆕 객실 재고 `room_availabilities` (V8 · #132)
 
-`rooms` 한 줄은 실제 방 1개가 아니라 **객실 타입 1개**이고, `total_count`가 그 타입의 보유 수량입니다. 날짜별로 **예약된 수**(`booked_count`)를 따로 세고, `is_available`은 **관리자 판매 중지**로만 씁니다.
+객실 종류(`room_types`, V8 실제 DB에서는 `rooms`) 한 줄의 `total_count`가 그 종류의 보유 수량입니다. LDP-82부터 보유 수량 = **ACTIVE 호실 수**입니다. 날짜별로 **예약된 수**(`booked_count`)를 따로 세고, `is_available`은 **관리자 판매 중지**로만 씁니다.
 
-- 남은 방 = `rooms.total_count − room_availabilities.booked_count`
+- 남은 방 = `room_types.total_count − room_availabilities.booked_count`
 - 예약 가능 = `is_available = 1` (판매 중) **AND** 남은 방 > 0
 
 | 동작 | 호출 (hotel-service gRPC) | `booked_count` | `is_available` | 비고 |
@@ -357,7 +393,7 @@ stateDiagram-v2
 | 예약 생성 | `ReserveRoomAvailability` | 숙박 날짜마다 +1 | 그대로 | 날짜 행을 비관적 락으로 잠그고 확인 → 동시에 들어와도 성공 건수 ≤ 남은 방 |
 | 예약 취소 · 재시도 불가 결제 실패 · (만료) | `ReleaseRoomAvailability` | 숙박 날짜마다 −1 (0이면 건너뜀) | 그대로 | 판매 중지한 날의 예약이 취소돼도 판매 중지가 풀리지 않음 |
 | 관리자 판매 중지 / 재개 | `SetRoomAvailability` | 그대로 | 0 / 1 | 기존 예약은 유지, 새 예약만 막힘 |
-| 관리자 보유 수량 변경 | `UpdateRoom` | 그대로 | 그대로 | 오늘 이후 `booked_count` 최댓값보다 작게 줄이면 거절 |
+| 관리자 보유 수량 변경 | `UpdateRoom` | 그대로 | 그대로 | 오늘 이후 `booked_count` 최댓값보다 작게 줄이면 거절. ✏️ LDP-82부터는 직접 입력 대신 호실 추가·점검·삭제로 변경 |
 
 | V8 전 | V8 후 |
 |---|---|
@@ -452,16 +488,17 @@ sequenceDiagram
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
 | `hotels` | `hotelId` | - | |
-| `rooms` | `roomId` | `hotel_id` → hotels (FK) | 한 줄 = 객실 타입, `total_count` = 보유 수량 (V8) |
-| `room_images` | `imageId` | `room_id` → rooms (FK) | 이미지를 base64로 `longtext`에 저장 → DB가 커짐. S3 이전 후보 |
+| ✏️ `room_types` | `room_type_id` | `hotel_id` → hotels (FK) | 객실 종류 (기존 `rooms`, LDP-82). `total_count` = 보유 수량 = ACTIVE 호실 수 |
+| 🆕 `rooms` | `room_id` | `room_type_id` → room_types (FK) | 실제 호실 (LDP-82). UNIQUE(`hotel_id`, `room_number`), `status` = ACTIVE / OUT_OF_SERVICE |
+| ✏️ `room_images` | `imageId` | `room_type_id` → room_types (FK) | ✏️ 파일은 저장소(MinIO · S3), DB에는 `object_key`(경로)만 저장 (LDP-82, 기존 `image_base64` 삭제) |
 | `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
-| `room_availabilities` | (`room_id`, `date`) 복합 PK | `room_id` → rooms (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `rooms.total_count - booked_count` (V8, #132) |
+| `room_availabilities` | (`room_type_id`, `date`) 복합 PK | `room_type_id` → room_types (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `room_types.total_count - booked_count` (V8 #132, 이름 LDP-82) |
 
 ### 예약 (booking-service)
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| ✏️ `reservations` | `reservationId` | `user_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가 |
+| ✏️ `reservations` | `reservationId` | `user_id`, `room_type_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가. 🆕 `room_id` = 배정된 호실(배정 전 NULL, LDP-82) |
 | `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations (FK), `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
 | 🆕 `payment_attempts` | `attempt_id` | `reservation_id` → reservations (FK) | 결제 시도별 기록. 시도마다 새 `pg_order_id`를 써서 재시도해도 토스 주문번호가 충돌하지 않음 |
 | 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations (FK), `attempt_id` → payment_attempts (FK) | SQS로 받은 결과 기록. `event_id` UNIQUE |
@@ -491,24 +528,27 @@ ALTER TABLE payments
 
 | # | DB | 자식 → 부모 | ON DELETE | 이유 | 적용 |
 |---|---|---|---|---|---|
-| 1 | 메인 | `rooms.hotel_id` → `hotels.hotelId` | RESTRICT | 객실이 남은 호텔은 삭제 불가 | ✅ 메인 V2 (#74) |
+| 1 | 메인 | `room_types.hotel_id` → `hotels.hotelId` | RESTRICT | 객실 종류가 남은 호텔은 삭제 불가 | ✅ 메인 V2 (#74), 이름 LDP-82 |
 | 2 | 메인 | `facilities.hotel_id` → `hotels.hotelId` | RESTRICT | 시설이 남은 호텔은 삭제 불가 | ✅ 메인 V2 (#74) |
-| 3 | 메인 | `room_images.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) | ✅ 메인 V2 (#74) |
-| 4 | 메인 | `room_availabilities.room_id` → `rooms.roomId` | CASCADE | 객실을 지우면 날짜별 재고도 삭제 | ✅ 메인 V2 (#74) |
+| 3 | 메인 | `room_images.room_type_id` → `room_types.room_type_id` | CASCADE | 객실 종류를 지우면 사진도 삭제 (현재 삭제 코드와 충돌 없음) | ✅ 메인 V2 (#74), 이름 LDP-82 |
+| 4 | 메인 | `room_availabilities.room_type_id` → `room_types.room_type_id` | CASCADE | 객실 종류를 지우면 날짜별 재고도 삭제 | ✅ 메인 V2 (#74), 이름 LDP-82 |
 | 5 | 메인 | `reservation_facilities.reservation_id` → `reservations.reservationId` | RESTRICT | 예약은 금전 기록이라 삭제하지 않음 | ✅ 메인 V2 (#74) |
 | 6 | 메인 | `payment_attempts.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ✅ 메인 V4 (#36) |
 | 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ✅ 메인 V4 (#36) |
 | 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ✅ 메인 V4 (#36) |
 | 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
+| 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | 예정 (LDP-82 확정, 마이그레이션 별도) |
 
-FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
+FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
 ### Index
 
 | 테이블 | Index | 용도 |
 |---|---|---|
 | `reservations` | (`user_id`) | 내 예약 조회 |
-| `reservations` | (`room_id`, `check_in_date`) | 객실별 기간 조회 |
+| `reservations` | (`room_type_id`, `check_in_date`) | 객실 종류별 기간 조회 (V5, 이름 LDP-82) |
+| `reservations` | 🆕 (`room_id`, `check_in_date`) | 호실 배정 시 겹치는 예약 확인, 호실 현황 (LDP-82 예정) |
+| 🆕 `rooms` | UNIQUE (`hotel_id`, `room_number`), (`room_type_id`, `status`) | 같은 지점 방 번호 중복 방지, 종류별 사용 가능 호실 조회 (LDP-82 예정) |
 | `reservations` | 🆕 (`status`, `payment_due_at`) | 결제 대기 만료 배치 |
 | `payment_attempts` | UNIQUE (`idempotency_key`), UNIQUE (`pg_order_id`) | 멱등, 주문번호로 시도 조회 |
 | `payment_result_inbox` | UNIQUE (`event_id`) | 이벤트 중복 방지 |
@@ -527,7 +567,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 | 테이블 | 제약 | 조건 | 막아 주는 것 |
 |---|---|---|---|
-| `rooms` | `chk_rooms_total_count` | `total_count >= 1` | 보유 수량 0 이하 |
+| `room_types` (V8 실제 DB는 `rooms`) | `chk_rooms_total_count` | `total_count >= 1` → ✏️ **`>= 0`** (LDP-82) | 보유 수량 음수. 보유 수량 = ACTIVE 호실 수라서, 호실을 아직 등록하지 않은 객실 종류는 0이 될 수 있음 |
 | `room_availabilities` | `chk_room_availabilities_booked_count` | `booked_count >= 0` | 취소가 중복 반영돼 예약 수가 음수가 되는 것 |
 
 `booked_count <= total_count`는 두 테이블에 걸친 조건이라 DB 제약으로 걸 수 없어서, 예약할 때 행을 잠그고 코드에서 확인합니다.
@@ -579,6 +619,10 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V7 | ✅ `payment_attempts.confirm_requested_at` 추가 — 승인 요청 시각으로 "결과 확인 중(CONFIRMING)"과 "결제 준비만 함" 구분 (#128, PR #129) |
 | V8 | ✅ `rooms.total_count`(보유 수량), `room_availabilities.booked_count`(예약 수) 추가, `is_available` = 판매 중지 전용 (#109, PR #132) |
 
+| 예정 | 🆕 LDP-82 확정 구조 반영: `rooms` → `room_types` 이름 변경, 객실 종류 컬럼 `room_type_id`로 변경, 호실 `rooms` 생성, `reservations.room_id`(배정 호실) 추가, `room_images.object_key`, CHECK `>= 0`. 이미지 S3 전환과 번호를 나눌 예정 — 번호는 이슈·PR 생성 시 확정(운영 규칙 참고). 기존 객실 종류의 `total_count`가 0이 되지 않게 시드가 보유 수량만큼 호실을 만든 뒤 맞춤 |
+
+> V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
+
 > 원래 V6 자리에 계획했던 "메인 DB의 `payments` 삭제"는 필요 없어졌습니다. Flyway 기준선(V1)이 메인 DB에 `payments`를 만들지 않고, dev DB도 Flyway 기준으로 새로 만들기 때문입니다.
 
 **🆕 마이그레이션 운영 규칙** (V7·V8을 진행하며 정리, 10-16)
@@ -608,7 +652,8 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 비밀번호 | `users`·`admins` 안에 저장 | `credentials`·`admin_credentials`로 분리 | 유지 |
 | ID 타입 | `users.id`, `user_id`가 varchar | int 자동 증가 | 유지 |
 | 호텔 | `hotel_info` (레스토랑·영업시간 포함) | `hotels` (레스토랑·영업시간 없음) | 유지 (레스토랑은 후보) |
-| 객실 | `rooms.check_status` | 없음 | ✏️ 한 줄 = 객실 타입 + 보유 수량 `total_count` (V8) |
+| 객실 | `rooms.check_status` | 없음 | ✏️ 객실 종류 `room_types`(보유 수량 `total_count`, V8) + 🆕 실제 호실 `rooms`(번호·층·점검 상태), 예약에 배정 호실 (LDP-82) |
+| 객실 이미지 | - | `room_images.image_base64` (DB에 파일 저장) | ✏️ 저장소(MinIO · S3) + `object_key` 경로만 저장 (LDP-82) |
 | 날짜별 재고 | `reservation_available` | `room_availabilities` (`is_available` O/X) | FK 추가, ✏️ 예약 수 `booked_count` + 판매 중지 `is_available` 분리 (V8) |
 | 부대시설 신청 | `reservations.pool_access`·`lounge_access` | `reservation_facilities` (스냅샷) | FK 추가 |
 | 예약 상태 | reserved, cancelled | + PENDING_PAYMENT, COMPLETED | + PAYMENT_FAILED, EXPIRED |
@@ -637,8 +682,9 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - `notices` (공지사항, F23·F24): 2차 설계에는 있었지만 구현되지 않음. 프론트 공지 화면은 빈 placeholder
 - `policies` (이용·환불 규정, F14·F15): 지금은 프론트에 하드코딩
 - 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
-- `room_images` → S3 이전, 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
+- ~~`room_images` → S3 이전~~ → LDP-82에서 구조 확정(`object_key`), 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
 - ~~`room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함~~ → V8(#132)에서 해결: 예약은 `booked_count`, 판매 중지는 `is_available`
-- 🆕 **호실(`room_units`) 관리** — 객실 타입 아래 실제 호실(1201호 등), 예약별 호실 배정, 호실 현황판. 메모·현장 추가 청구(포스팅)까지 할지는 범위 결정 필요 (10-16 미팅 안건)
+- ~~호실 관리 테이블~~ → LDP-82에서 구조 확정(`rooms` 호실, `reservations.room_id` 배정). 남은 후보: 호실 **기간 점검**(수리 3일 등, 지금은 상태값만), 예약 메모, 현장 추가 청구(포스팅)
+- 🆕 **연장 예약 연결** — 투숙 중 연장을 "새 예약 + 원래 예약과 연결"로 할 경우 `reservations.linked_reservation_id` (연장 방식 결정 후)
 - 🆕 **예약 고객 정보 스냅샷** — `reservations`에 고객 이름·연락처 복사. 회원이 탈퇴해도 관리자가 예약 주인을 확인할 수 있게 (지금은 `user_id`만 있어서 탈퇴 후 알 수 없음)
 - 🆕 **회원 탈퇴 시 진행 중 예약 처리** — 지금은 탈퇴해도 예약이 그대로 남아 재고를 계속 차지함. 탈퇴 차단 / 자동 취소 중 정책 결정 필요
