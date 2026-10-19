@@ -3,8 +3,8 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19)
-> **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19)
+> **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로, 그리고 LDP-83의 예약 칸 추가는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
 1. [설계 원칙](#설계-원칙)
@@ -181,7 +181,12 @@ erDiagram
     int guest_count
     int total_amount "스냅샷"
     enum status "✏️ PAYMENT_FAILED, EXPIRED 추가"
-    datetime payment_due_at "🆕 생성 + 30분, NULL 가능"
+    datetime payment_due_at "✏️ LDP-83 결제 마감 (아래 규칙), NULL 가능"
+    int linked_reservation_id FK "🆕 LDP-83 연장 예약이면 원래 예약, NULL 가능"
+    int created_by_admin_id "🆕 LDP-83 대리 예약 직원, admins 참조, NULL = 회원 본인"
+    varchar created_by_admin_name "🆕 LDP-83 직원 이름 스냅샷, NULL 가능"
+    int cancelled_by_admin_id "🆕 LDP-83 취소한 직원, admins 참조, NULL 가능"
+    varchar cancel_reason "🆕 LDP-83 직원 취소 사유, NULL 가능"
     datetime createdAt
     datetime updatedAt
   }
@@ -225,6 +230,7 @@ erDiagram
   room_types ||--o{ room_images : "CASCADE"
   room_types ||--o{ room_availabilities : "CASCADE"
   reservations ||--o{ reservation_facilities : "RESTRICT"
+  reservations |o--o{ reservations : "연장 (RESTRICT)"
   reservations ||--o{ payment_attempts : "RESTRICT"
   reservations ||--o{ payment_result_inbox : "RESTRICT"
   payment_attempts |o--o{ payment_result_inbox : "RESTRICT"
@@ -232,6 +238,7 @@ erDiagram
   users ||..o| credentials : "참조"
   admins ||..o| admin_credentials : "참조"
   users ||..o{ reservations : "참조"
+  admins |o..o{ reservations : "참조 (대리 예약·직원 취소)"
   room_types ||..o{ reservations : "참조 (예약한 종류)"
   rooms |o..o{ reservations : "참조 (배정된 호실)"
   facilities ||..o{ reservation_facilities : "참조"
@@ -327,12 +334,12 @@ erDiagram
 
 ```mermaid
 stateDiagram-v2
-  [*] --> PENDING_PAYMENT: 예약 생성 (재고 잡힘, due = +30분)
+  [*] --> PENDING_PAYMENT: 예약 생성 - 회원 또는 직원 대리 (재고 잡힘, 결제 마감 설정)
   PENDING_PAYMENT --> RESERVED: PAYMENT_APPROVED 이벤트
   PENDING_PAYMENT --> PAYMENT_FAILED: 재시도 불가 실패 (재고 반환)
-  PENDING_PAYMENT --> EXPIRED: 30분 경과 + 결제 서버 확인 (재고 반환)
-  PENDING_PAYMENT --> CANCELLED: 사용자 취소 (재고 반환)
-  RESERVED --> CANCELLED: 사용자 취소 (재고 반환, 환불 요청)
+  PENDING_PAYMENT --> EXPIRED: 결제 마감 경과 + 결제 서버 확인 (재고 반환)
+  PENDING_PAYMENT --> CANCELLED: 손님 본인 또는 직원 취소 (재고 반환)
+  RESERVED --> CANCELLED: 손님 본인 또는 직원 취소 (재고 반환, 전액 환불)
   RESERVED --> COMPLETED: 체크아웃
 ```
 
@@ -341,11 +348,35 @@ stateDiagram-v2
 | `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 만료 전까지 재시도 가능 | 잡힘 (`booked_count` +1) |
 | `RESERVED` | 결제 승인, 예약 확정 | 잡힘 (`booked_count` +1) |
 | 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조 감지, 최대 시도 횟수 초과) | 반환 (`booked_count` −1) |
-| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 (만료 배치 구현 예정) | 반환 (`booked_count` −1) |
-| `CANCELLED` | 사용자 취소 (`PENDING_PAYMENT`·`RESERVED`에서 가능). 환불은 결제 쪽에서 진행 | 반환 (`booked_count` −1) |
+| 🆕 `EXPIRED` | 결제 마감(`payment_due_at`)까지 결제가 끝나지 않음 (만료 배치 구현 예정) | 반환 (`booked_count` −1) |
+| `CANCELLED` | ✏️ 손님(본인 예약만) 또는 직원(모든 예약) 취소. `PENDING_PAYMENT`·`RESERVED`에서 가능. 직원 취소는 `cancelled_by_admin_id`·`cancel_reason` 기록. 환불은 결제 쪽에서 **전액** | 반환 (`booked_count` −1) |
 | `COMPLETED` | 체크아웃 완료 | - |
 
 일반적인 카드 거절은 예약을 그대로 두고, `payment_attempts`의 해당 시도만 `FAILED`로 남깁니다.
+
+#### 🆕 결제 마감 `payment_due_at` 규칙 (LDP-83 · 10-19 결정)
+
+| 예약 | 결제 마감 |
+|---|---|
+| 회원 예약, **당일 체크인** | 생성 + 30분 (기존과 같음) |
+| 회원 예약, **내일 이후 체크인** | 체크인 전날 밤 자정 (체크인 당일 00:00) |
+| **직원 대리 예약** | 생성한 날 밤 자정 (그 전에 직원이 직접 취소 가능) |
+| 공통 — 최소 결제 시간 | 위 마감까지 30분이 안 남으면 **생성 + 30분** (예: 23:50 생성 → 00:20 마감) |
+
+- 마감이 지나면 자동 취소(`EXPIRED`)하고 재고를 반환합니다. 자정은 **한국 시간** 기준입니다.
+- 대리 예약은 결제를 손님이 앱에서 합니다. 직원이 손님 회원 번호로 만들기 때문에 손님 앱의 "결제 대기"에 그대로 나타납니다.
+
+#### 🆕 연장 · 대리 예약 · 취소 (LDP-83 · 10-19 결정)
+
+| 항목 | 규칙 | 기록하는 칸 |
+|---|---|---|
+| 투숙 연장 | 기존 예약 날짜를 늘리지 않고 **새 예약을 만들어 원래 예약과 연결** — 결제 구조("예약 1건 = 승인 결제 1건")를 유지 | `linked_reservation_id` = 원래 예약 |
+| 원래 예약 취소 | 연결된 연장 예약도 **함께 취소** | - |
+| 대리 예약 | 직원이 **회원** 대신 예약 생성 (비회원 예약 없음) | `created_by_admin_id`, `created_by_admin_name` |
+| 예약 취소 | 손님은 본인 예약만, 직원은 **모든 예약**. 환불은 **전액** (취소 수수료 규정 없음) | 직원 취소면 `cancelled_by_admin_id`, `cancel_reason` |
+| 회원 탈퇴 | **이용 예정 예약**(결제 대기 전부 + 예약 확정 중 체크아웃이 오늘 이후)이 있으면 탈퇴 거절 — "예약을 먼저 취소해 주세요" | - (장부 변경 없음) |
+
+> **구현 시 유의사항** (만료 배치): 마감 순간 결제가 진행 중(`lastPaymentAttemptStatus = CONFIRMING`)인 예약은 바로 만료하지 않고 결제 결과를 확인한 뒤 처리합니다 — 바로 만료하면 승인된 결제와 취소된 예약이 남을 수 있습니다. 자정 마감과 30분 마감이 섞이므로 배치는 짧은 간격(1~5분)으로 실행합니다.
 
 ### 결제 `payments.status`
 
@@ -459,10 +490,11 @@ sequenceDiagram
 | 이벤트 중복 수신 | `payment_result_inbox.event_id` UNIQUE | 1번만 반영됨 |
 | 웹훅 중복·가짜 웹훅 | `pg_webhook_inbox.pg_event_key` UNIQUE + 토스 조회 재확인 | 1번만 반영, 가짜는 반영 안 됨 |
 | 환불 요청 재시도 | `payments.refund_idempotency_key` UNIQUE | 환불 1번 |
-| 결제 없이 30분 경과 | `reservations(status, payment_due_at)` 조회 → 결제 서버 확인 | `EXPIRED`, 재고 반환 |
+| 결제 마감(`payment_due_at`) 경과 | `reservations(status, payment_due_at)` 조회 → 결제 서버 확인 (결제 진행 중이면 보류) | `EXPIRED`, 재고 반환 |
+| 🆕 연장 예약의 원래 예약 조회·함께 취소 | `reservations.linked_reservation_id` (FK) | 연장분만 남는 예약 |
 
 ### 환불 (요청은 PrivateLink, 결과는 SQS)
-1. 사용자 취소 → booking: `PENDING_PAYMENT`·`RESERVED` → `CANCELLED` (조건부), 재고 반환(`booked_count` −1)
+1. 손님 본인 또는 직원 취소 → booking: `PENDING_PAYMENT`·`RESERVED` → `CANCELLED` (조건부), 재고 반환(`booked_count` −1). 직원 취소면 `cancelled_by_admin_id`·`cancel_reason` 기록, 연결된 연장 예약도 함께 취소. 환불은 **전액**
 2. booking → 결제: PrivateLink로 요청 (환불용 멱등 키 — 예약 ID로 항상 같은 값을 만들어 취소가 두 번 와도 환불 1번, #41)
 3. 결제: `APPROVED` → `REFUND_REQUESTED` (조건부)
 4. 결제 → 토스 취소 API (멱등 키)
@@ -498,7 +530,7 @@ sequenceDiagram
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| ✏️ `reservations` | `reservationId` | `user_id`, `room_type_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가. 🆕 `room_id` = 배정된 호실(배정 전 NULL, LDP-82) |
+| ✏️ `reservations` | `reservationId` | `user_id`, `room_type_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가. 🆕 `room_id` = 배정된 호실(배정 전 NULL, LDP-82). 🆕 `linked_reservation_id` → reservations (FK, 연장), `created_by_admin_id`·`created_by_admin_name`(대리 예약), `cancelled_by_admin_id`·`cancel_reason`(직원 취소) (LDP-83) |
 | `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations (FK), `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
 | 🆕 `payment_attempts` | `attempt_id` | `reservation_id` → reservations (FK) | 결제 시도별 기록. 시도마다 새 `pg_order_id`를 써서 재시도해도 토스 주문번호가 충돌하지 않음 |
 | 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations (FK), `attempt_id` → payment_attempts (FK) | SQS로 받은 결과 기록. `event_id` UNIQUE |
@@ -538,8 +570,9 @@ ALTER TABLE payments
 | 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ✅ 메인 V4 (#36) |
 | 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
 | 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | 예정 (LDP-82 확정, 마이그레이션 별도) |
+| 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | 예정 (LDP-83 확정, 마이그레이션 별도) |
 
-FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
+FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
 ### Index
 
@@ -550,6 +583,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `reservations` | 🆕 (`room_id`, `check_in_date`) | 호실 배정 시 겹치는 예약 확인, 호실 현황 (LDP-82 예정) |
 | 🆕 `rooms` | UNIQUE (`hotel_id`, `room_number`), (`room_type_id`, `status`) | 같은 지점 방 번호 중복 방지, 종류별 사용 가능 호실 조회 (LDP-82 예정) |
 | `reservations` | 🆕 (`status`, `payment_due_at`) | 결제 대기 만료 배치 |
+| `reservations` | 🆕 (`linked_reservation_id`) | 원래 예약의 연장분 조회 (LDP-83 예정) |
 | `payment_attempts` | UNIQUE (`idempotency_key`), UNIQUE (`pg_order_id`) | 멱등, 주문번호로 시도 조회 |
 | `payment_result_inbox` | UNIQUE (`event_id`) | 이벤트 중복 방지 |
 | `payments` | UNIQUE (`idempotency_key`), UNIQUE (`payment_key`), UNIQUE (`refund_idempotency_key`) | 멱등, PG 식별자 중복 방지 |
@@ -674,6 +708,14 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - **Flyway·스키마 관리 담당:** 백엔드(김좌형)
 - **캐시 저장소:** Redis → Valkey
 
+**결정 사항 (2026-10-19)**
+- **객실 구조:** 객실 종류 `room_types` · 실제 호실 `rooms` 분리, 호실은 예약 시 자동 배정하지 않고 직원이 나중에 배정, 보유 수량 = ACTIVE 호실 수, 이미지는 `object_key`(경로)만 저장 (LDP-82 #161)
+- **투숙 연장:** 새 예약 + 원래 예약과 연결(`linked_reservation_id`). 원래 예약을 취소하면 연장 예약도 함께 취소 (LDP-83 #162)
+- **대리 예약:** 직원이 회원 대신 생성, 결제는 손님이 앱에서. 만든 직원 기록. 예약은 회원만 (LDP-83)
+- **결제 마감:** 회원 당일 체크인 = 생성 + 30분 / 회원 이후 체크인 = 체크인 전날 자정 / 대리 예약 = 생성일 자정 / 최소 30분 보장 (LDP-83)
+- **취소:** 손님은 본인 예약만, 직원은 모든 예약. 직원 취소는 취소 직원·사유 기록. 환불은 전액 (LDP-83)
+- **회원 탈퇴:** 이용 예정 예약이 있으면 탈퇴 거절 (LDP-83)
+
 **확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
 - [x] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조 → 10-15 로컬 DB(V1~V5)로 확인, 모두 일치. V6~V8은 PR마다 임시 DB에 Flyway 적용 후 컬럼 확인(10-15 · 10-16)
 - [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
@@ -685,6 +727,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - ~~`room_images` → S3 이전~~ → LDP-82에서 구조 확정(`object_key`), 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
 - ~~`room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함~~ → V8(#132)에서 해결: 예약은 `booked_count`, 판매 중지는 `is_available`
 - ~~호실 관리 테이블~~ → LDP-82에서 구조 확정(`rooms` 호실, `reservations.room_id` 배정). 남은 후보: 호실 **기간 점검**(수리 3일 등, 지금은 상태값만), 예약 메모, 현장 추가 청구(포스팅)
-- 🆕 **연장 예약 연결** — 투숙 중 연장을 "새 예약 + 원래 예약과 연결"로 할 경우 `reservations.linked_reservation_id` (연장 방식 결정 후)
+- ~~연장 예약 연결~~ → LDP-83에서 확정(`reservations.linked_reservation_id`)
 - 🆕 **예약 고객 정보 스냅샷** — `reservations`에 고객 이름·연락처 복사. 회원이 탈퇴해도 관리자가 예약 주인을 확인할 수 있게 (지금은 `user_id`만 있어서 탈퇴 후 알 수 없음)
-- 🆕 **회원 탈퇴 시 진행 중 예약 처리** — 지금은 탈퇴해도 예약이 그대로 남아 재고를 계속 차지함. 탈퇴 차단 / 자동 취소 중 정책 결정 필요
+- ~~회원 탈퇴 시 진행 중 예약 처리~~ → LDP-83에서 확정: 이용 예정 예약이 있으면 탈퇴 거절
+- 🆕 **취소 수수료 규정** — 지금은 취소 시 전액 환불. 기간별 수수료가 필요하면 결제 쪽 부분 환불과 함께 검토
