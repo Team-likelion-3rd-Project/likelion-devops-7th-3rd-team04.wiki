@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-19: 객실 재고 구조 반영(4.4~4.11 — `totalCount`, 날짜별 `remainingCount`·`isSaleStopped`, 재고 처리 gRPC, LDP-62 #132), 결제 시도 `CONFIRMING` 추가(5.1·5.9, LDP-67 #129), 환불 흐름(5.6), 결제 실패 코드 `ALREADY_PAID`·503 `PAYMENT_SERVICE_UNAVAILABLE`·MOCK 거절 재현(5.9·5.10), 결제 결과 이벤트 페이로드 확정(6.6, LDP-26), 예약 응답의 빈 값 표기를 실제 구현(`""`)에 맞춤 — LDP-70 #138
 > - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
 
 이 문서 확인 시, 클로드코드로 제작한 두 문서 참고 바랍니다.
@@ -469,6 +470,7 @@ curl --request GET \
       "hotelId": 1,
       "name": "디럭스 더블룸",
       "capacity": 2,
+      "totalCount": 10,
       "description": "시티뷰를 갖춘 넓은 더블룸",
       "images": [
         {
@@ -483,6 +485,10 @@ curl --request GET \
 }
 ```
 
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `totalCount` | number | 🆕 **객실 타입별 보유 수량**. `rooms` 한 줄은 실제 방 1개가 아니라 객실 타입 1개이고, 같은 날짜에 이 수만큼 예약을 받습니다 (LDP-62) |
+
 ---
 
 ### 4.5 `POST /api/hotels/{hotelId}/rooms` — 신규 객실 등록
@@ -493,8 +499,11 @@ curl --request GET \
 | `hotelId` | path | number | Y | 호텔 PK |
 | `name` | body | string | Y | 객실명 |
 | `capacity` | body | number | Y | 최대 인원 |
+| `totalCount` | body | number | N | 🆕 보유 수량(1 이상). 생략하면 1 |
 | `description` | body | string | N | 설명 |
 | `images` | body | array | N | `{mimeType, imageBase64}[]` |
+
+> 객실을 등록해도 날짜별 판매 정보(4.10)는 만들어지지 않습니다. 지금은 시드(`backend/scripts/seed.ts`)가 오늘부터 365일치를 채웁니다.
 
 ```shell
 curl --request POST \
@@ -504,6 +513,7 @@ curl --request POST \
   --data '{
     "name": "디럭스 더블룸",
     "capacity": 2,
+    "totalCount": 10,
     "description": "시티뷰를 갖춘 넓은 더블룸입니다.",
     "images": [
       { "mimeType": "image/jpeg", "imageBase64": "/9j/4AAQSkZJRg..." }
@@ -516,7 +526,7 @@ curl --request POST \
 ---
 
 ### 4.6 `GET /api/hotels/{hotelId}/rooms/search` — 예약 가능 객실 검색
-인증 불필요.
+인증 불필요. 최대 인원(`capacity`)이 `guests` 이상이고, `checkIn`부터 `checkOut` 전날까지 **모든 날짜가 "판매 중 + 남은 방 1개 이상"**인 객실만 돌려줍니다. 🆕 하루라도 매진이거나 판매 중지면 제외합니다 (LDP-62).
 
 | 속성 | 위치 | 타입 | 필수 | 설명 |
 |---|---|---|---|---|
@@ -535,7 +545,7 @@ curl --request GET \
 {
   "results": [
     {
-      "room": { "roomId": 1, "hotelId": 1, "name": "디럭스 더블룸", "capacity": 2 },
+      "room": { "roomId": 1, "hotelId": 1, "name": "디럭스 더블룸", "capacity": 2, "totalCount": 10 },
       "minPrice": 100000
     }
   ]
@@ -567,6 +577,17 @@ curl --request GET \
 
 ### 4.8 `PUT /api/hotels/{hotelId}/rooms/{roomId}` — 객실 수정
 인증 필요(Admin). `images`는 항상 전체 교체됩니다 — 기존 이미지를 유지하려면 요청 바디에 그대로 포함해서 다시 보내야 합니다. 요청/응답 형태는 4.5와 동일.
+
+🆕 `totalCount`(보유 수량)는 보냈을 때만 바뀌고, **생략하면 기존 값을 유지**합니다. 오늘 이후 날짜 중 이미 예약된 수(`booked_count`)보다 적게 줄이면 거절합니다.
+
+**응답 (404) — 보유 수량을 예약된 수보다 적게 줄임** (현재 gateway가 404로 내보냄)
+```json
+{
+  "statusCode": 404,
+  "message": "이미 예약된 수(최대 4개)보다 보유 수량을 적게 줄일 수 없습니다.",
+  "error": "Not Found"
+}
+```
 
 ```shell
 curl --request PUT \
@@ -604,7 +625,7 @@ curl --request DELETE \
 ---
 
 ### 4.10 `GET /api/hotels/{hotelId}/rooms/{roomId}/availability` — 예약 가능 여부·가격 조회
-인증 불필요.
+인증 불필요. 🆕 날짜별로 **남은 방 수**와 **판매 중지 여부**를 따로 내려 줘서, 화면에서 "매진"과 "판매 중지"를 구분할 수 있습니다 (LDP-62).
 
 | 속성 | 위치 | 타입 | 필수 | 설명 |
 |---|---|---|---|---|
@@ -623,13 +644,44 @@ curl --request GET \
   "roomId": 1,
   "startDate": "2026-08-20",
   "endDate": "2026-08-22",
-  "isAvailable": true,
+  "isAvailable": false,
+  "totalCount": 3,
   "availabilities": [
-    { "date": "2026-08-20", "isAvailable": true, "price": 100000 },
-    { "date": "2026-08-21", "isAvailable": true, "price": 100000 }
+    { "date": "2026-08-20", "isAvailable": true,  "price": 100000, "remainingCount": 2, "isSaleStopped": false },
+    { "date": "2026-08-21", "isAvailable": false, "price": 100000, "remainingCount": 0, "isSaleStopped": false },
+    { "date": "2026-08-22", "isAvailable": false, "price": 100000, "remainingCount": 2, "isSaleStopped": true }
   ]
 }
 ```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `isAvailable` (최상위) | boolean | 조회 기간의 **모든 날짜**에 판매 정보가 있고 전부 예약 가능하면 `true` |
+| `totalCount` | number | 🆕 객실 타입별 보유 수량 |
+| `availabilities[].isAvailable` | boolean | 그 날짜 **예약 가능** = 판매 중 && 남은 방 > 0 (의미 변경) |
+| `availabilities[].remainingCount` | number | 🆕 남은 방 수 = 보유 수량 − 예약된 수. 판매 중지여도 그대로 계산 |
+| `availabilities[].isSaleStopped` | boolean | 🆕 관리자 판매 중지 여부 |
+
+| 화면 표시 | 조건 |
+|---|---|
+| 예약 가능 (남은 방 N개) | `isAvailable: true` |
+| **매진** | `isSaleStopped: false` + `remainingCount: 0` |
+| **판매 중지** | `isSaleStopped: true` (남은 방이 있어도 새 예약 불가, 기존 예약은 유지) |
+| 판매 정보 없음 | 그 날짜가 `availabilities`에 없음 |
+
+---
+
+### 4.11 🆕 서비스 간 재고 처리 — gRPC (REST 아님, booking-service·관리 기능 전용)
+
+LDP-62부터 날짜별 재고는 **예약된 수(`booked_count`)**로 세고, `is_available`은 **관리자 판매 중지** 의미로만 씁니다. 예약·취소로는 판매 중지가 바뀌지 않습니다.
+
+| RPC (`hotel.proto`) | 호출하는 곳 | 하는 일 |
+|---|---|---|
+| `ReserveRoomAvailability` | booking-service — 예약 생성(5.2) | 숙박 날짜 행을 잠그고(비관적 락) 모든 날짜가 판매 중 + 남은 방 1개 이상인지 확인 → 날짜별 `booked_count + 1`, 요금 합계 반환. 동시에 들어와도 성공 건수는 남은 방 수를 넘지 않음 |
+| `ReleaseRoomAvailability` (🆕) | booking-service — 예약 취소(5.6), 재시도 불가 결제 실패 | 날짜별 `booked_count − 1` (0이면 건너뜀). 판매 중지는 유지 |
+| `SetRoomAvailability` (의미 변경) | 관리자 판매 중지/재개 (REST 미공개) | `is_available`만 변경, 예약 수는 그대로. 판매 중지해도 기존 예약은 유지되고 새 예약만 막힘 |
+
+> 관리자 판매 중지 REST API는 아직 없습니다 (9장 후속 논의).
 
 ---
 
@@ -670,22 +722,31 @@ curl --request GET \
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `status` | string | 예약 상태 (아래 표) |
-| `paymentDueAt` | string \| null | 🆕 결제 마감 시각(예약 생성 + 30분, ISO 8601). 이 시각이 지나면 결제할 수 없고 만료 배치가 `EXPIRED`로 바꿈 |
-| `lastPaymentAttemptStatus` | string \| null | 🆕 가장 최근 결제 시도 상태 `REQUESTED`(결제창 진행 중) / `SUCCEEDED` / `FAILED`. 결제를 시도한 적 없으면 `null` |
+| `paymentDueAt` | string | 🆕 결제 마감 시각(예약 생성 + 30분, ISO 8601). 이 시각이 지나면 결제할 수 없고 만료 배치가 `EXPIRED`로 바꿈(만료 배치는 구현 예정). 값이 없으면 빈 문자열 `""` |
+| `lastPaymentAttemptStatus` | string | 🆕 가장 최근 결제 시도 상태 (아래 표). 결제를 시도한 적 없으면 빈 문자열 `""` |
+
+| `lastPaymentAttemptStatus` | 의미 | 결제 버튼 |
+|---|---|---|
+| `REQUESTED` | 결제 준비(5.8)만 하고 승인 요청은 안 보냄 — 토스 결제창에서 닫기 등. **돈 안 빠짐** | 열기 |
+| 🆕 `CONFIRMING` | 승인 요청(5.9)을 보냈는데 결과 확인 중 — PG 응답 지연·타임아웃, 결제 서버 호출 실패 등. **돈이 빠졌을 수도 있음** | **막기** ("결제 결과를 확인하고 있어요") |
+| `SUCCEEDED` | 승인 완료 (예약 확정은 `status = RESERVED`로 확인) | - |
+| `FAILED` | 승인 실패 | `status`가 `PENDING_PAYMENT`면 열기 |
+
+> 🆕 `CONFIRMING`(LDP-67): DB에는 저장하지 않고 응답을 만들 때 계산합니다 — 시도 상태가 `REQUESTED`이고 승인 요청 시각(`payment_attempts.confirm_requested_at`)이 **10분 이내**면 `CONFIRMING`. 10분이 지나도 결과가 확정되지 않으면 다시 `REQUESTED`로 내려가 재결제를 허용합니다(결과를 PG 조회로 확정하는 대사 배치가 아직 없어서). 그 사이 이중 승인이 나도 결제 서버가 `ALREADY_PAID`로 자동 취소합니다(5.9).
 
 | 예약 `status` | 의미 | 재고 |
 |---|---|---|
-| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 `paymentDueAt` 전까지 재시도 가능 | 잡힘 |
-| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 |
-| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조, 최대 시도 5회 초과) | 반환 |
-| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 |
-| `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 |
+| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 `paymentDueAt` 전까지 재시도 가능 | 잡힘 (예약 수 +1) |
+| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 (예약 수 +1) |
+| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조, 최대 시도 5회 초과) | 반환 (예약 수 −1) |
+| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 (예약 수 −1) |
+| `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 (예약 수 −1) |
 | `COMPLETED` | 체크아웃 완료 | - |
 
 ---
 
 ### 5.2 `POST /api/bookings` — 예약 생성
-인증 필요(User). hotel-service에 재고 확인+선점을 요청하고 `PENDING_PAYMENT`로 저장합니다. 🆕 `paymentDueAt`을 생성 시각 + 30분으로 채웁니다.
+인증 필요(User). hotel-service에 재고 확인+선점을 요청하고(4.11 `ReserveRoomAvailability`) `PENDING_PAYMENT`로 저장합니다. 🆕 숙박 날짜(체크인~체크아웃 전날)가 모두 **판매 중 + 남은 방 1개 이상**이어야 하며, 예약하면 날짜별 예약 수가 1씩 늘어납니다 — 같은 객실 타입도 보유 수량만큼 같은 날 예약할 수 있습니다(LDP-62). 🆕 `paymentDueAt`을 생성 시각 + 30분으로 채웁니다.
 
 **요청 속성**
 
@@ -717,7 +778,7 @@ curl --request POST \
 
 **응답 (201 Created)**: 5.1의 항목 1개 형태
 
-**응답 (404) — 예약 불가**
+**응답 (404) — 예약 불가** (매진·판매 중지·판매 정보 없는 날짜가 하나라도 포함)
 ```json
 {
   "statusCode": 404,
@@ -739,7 +800,7 @@ curl --request GET \
 
 **응답 (200 OK)**: 5.1과 동일한 형태(본인 예약만)
 
-> 🆕 결제 결과 화면은 결제 승인(5.9) 뒤 이 API를 **1초 간격, 최대 10초** 재조회해서 `status`가 `RESERVED`(완료) / `PAYMENT_FAILED`·`EXPIRED`(실패)로 바뀌는지 확인합니다. 결제 승인 응답은 즉시 오지만, 예약 확정은 결제 결과 이벤트(6.6)로 보통 1초 안에 따라옵니다.
+> 🆕 결제 결과 화면은 결제 승인(5.9) 뒤 이 API를 **1초 간격, 최대 10초** 재조회해서 `status`가 `RESERVED`(완료) / `PAYMENT_FAILED`·`EXPIRED`(실패)로 바뀌는지 확인합니다. 결제 승인 응답은 즉시 오지만, 예약 확정은 결제 결과 이벤트(6.6)로 보통 1초 안에 따라옵니다. 🆕 목록 화면에서는 `lastPaymentAttemptStatus = CONFIRMING`인 예약의 결제 버튼을 막습니다(5.1).
 
 ---
 
@@ -764,7 +825,7 @@ curl --request GET \
 }
 ```
 
-> 점유율 분모(총 객실 수)는 포함되지 않음 — `GET /api/hotels/:hotelId/rooms` 결과와 같이 써야 함.
+> 점유율 분모(총 객실 수)는 포함되지 않음 — `GET /api/hotels/:hotelId/rooms` 결과와 같이 써야 함. 🆕 LDP-62부터 객실 한 줄은 객실 타입이므로 분모는 **객실 개수가 아니라 `totalCount` 합계**입니다.
 
 ---
 
@@ -780,9 +841,20 @@ curl --request GET \
 ---
 
 ### 5.6 `PUT /api/bookings/{reservationId}` — 예약 취소
-인증 필요(User). 요청 바디 없음. hotel-service에 재고 복구 + payment-service에 환불 요청.
+인증 필요(User). 요청 바디 없음. 예약을 `CANCELLED`로 바꾼 뒤(조건부 — `PENDING_PAYMENT`·`RESERVED`일 때만) hotel-service에 재고 반환(4.11 `ReleaseRoomAvailability`, 날짜별 예약 수 −1, 판매 중지는 유지) + payment-service에 환불 요청.
 
-> 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태(`REFUND_REQUESTED` → `REFUNDED` / `REFUND_FAILED`)는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다.
+> 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다. 재고 반환·환불 요청이 실패해도 취소 자체는 성공으로 응답합니다(로그·알람으로 후속 처리).
+
+**🆕 환불 흐름** (LDP-28)
+
+| 단계 | 결제 `status` | 설명 |
+|---|---|---|
+| 1 | `APPROVED` → `REFUND_REQUESTED` | 승인된 결제가 있을 때만. 결제가 없으면(결제 전 취소) 아무것도 하지 않음 |
+| 2 | PG 취소 요청 | 토스 결제 취소 API (MOCK이면 pg-mock-service) |
+| 3 | → `REFUNDED` / `REFUND_FAILED` | 결과를 결제 결과 이벤트(6.6 `PAYMENT_REFUNDED` / `PAYMENT_REFUND_FAILED`)로도 전달 |
+
+- 환불 멱등 키는 **예약 ID로 항상 같은 값**을 만들어 씁니다. 취소가 재시도되거나 두 번 들어와도 환불은 1번만 됩니다(결제 DB UNIQUE + 토스 `Idempotency-Key`).
+- `REFUND_FAILED`는 결제 서버의 환불(gRPC `RefundPayment`)을 **같은 환불 키로 다시 호출하면** 재시도됩니다. 사용자가 예약을 다시 취소하는 경로는 없으므로(이미 `CANCELLED` → 409), 재시도는 대사 배치(구현 예정)나 운영자 재요청으로 합니다.
 
 ```shell
 curl --request PUT \
@@ -887,12 +959,13 @@ curl --request POST \
 - **금액이 5.8에서 받은 금액과 다르면 거절**합니다(위변조). 이 경우 재시도할 수 없고 예약이 `PAYMENT_FAILED`가 됩니다.
 - **같은 `orderId`로 다시 호출하면 처음 결과를 그대로** 돌려줍니다. 성공 화면 새로고침, 중복 클릭에도 결제는 1건입니다.
 - 결제 결과(승인·거절·확인 중)는 모두 **200**으로 내려가고 `result`로 구분합니다. 요청 자체가 잘못된 경우만 4xx입니다.
-- **MOCK 모드**: 결제 서버가 `PAYMENT_PROVIDER=MOCK`이면 토스 결제창 없이 이 API를 바로 호출합니다. 이때 `paymentKey`는 `mock_{orderId}`로 보내고, 서버는 pg-mock-service로 승인합니다(부하 테스트용). 프론트는 `VITE_PAYMENT_MODE`를 서버와 같은 값으로 맞춥니다.
+- **MOCK 모드**: 결제 서버가 `PAYMENT_PROVIDER=MOCK`이면 토스 결제창 없이 이 API를 바로 호출합니다. 이때 `paymentKey`는 `mock_{orderId}`로 보내고, 서버는 pg-mock-service로 승인합니다(부하 테스트용). 프론트는 `VITE_PAYMENT_MODE`를 서버와 같은 값으로 맞춥니다. 🆕 **거절 재현**: `paymentKey`를 `mock_fail_{orderId}`처럼 `mock_fail_`로 시작하게 보내면 카드 거절(`PAYMENT_DECLINED`)로 처리됩니다(실패 화면 테스트용).
+- 🆕 승인을 요청하기 직전에 승인 요청 시각을 기록합니다. 결과가 확정되기 전까지 예약 응답의 `lastPaymentAttemptStatus`가 `CONFIRMING`으로 나갑니다(5.1).
 
 | 속성 | 위치 | 타입 | 필수 | 설명 |
 |---|---|---|---|---|
 | `reservationId` | path | number | Y | 예약 PK |
-| `paymentKey` | body | string | Y | 토스가 발급한 결제 키 (MOCK: `mock_{orderId}`) |
+| `paymentKey` | body | string | Y | 토스가 발급한 결제 키 (MOCK: `mock_{orderId}`, 거절 재현: `mock_fail_{orderId}`) |
 | `orderId` | body | string | Y | 5.8에서 받은 주문번호 |
 | `amount` | body | number | Y | 5.8에서 받은 금액 |
 
@@ -932,7 +1005,7 @@ curl --request POST \
 | `APPROVED` | 결제 승인 완료 | "결제 확정 처리 중" → 5.3 재조회로 `RESERVED` 확인 후 완료 화면 |
 | `FAILED` + `retryable: true` | 카드 거절 등. 예약은 `PENDING_PAYMENT` 그대로 | "다시 결제하기" (5.8부터 다시, `paymentDueAt`까지) |
 | `FAILED` + `retryable: false` | 재시도 불가 (5번째 시도 실패 등). 예약이 `PAYMENT_FAILED`, 재고 반환 | 재시도 불가 안내 |
-| `UNKNOWN` | PG 응답 지연·타임아웃. 결제 서버가 토스 조회로 확정함 | "결제 확인 중", 결제 버튼 막기, 5.3 재조회 |
+| `UNKNOWN` | PG 응답 지연·타임아웃, 결제 서버 호출 실패. 결과 이벤트가 오면 확정(토스 조회로 확정하는 대사 배치는 구현 예정) | "결제 확인 중", 결제 버튼 막기(5.1 `CONFIRMING`), 5.3 재조회 |
 | `PROCESSING` | 같은 주문이 이미 처리 중 | `UNKNOWN`과 같음 |
 
 `code` (`result: FAILED`일 때만)
@@ -941,6 +1014,7 @@ curl --request POST \
 |---|---|---|
 | `PAYMENT_DECLINED` | true | 카드 거절·잔액 부족 등 PG가 거절 |
 | `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | false | 5번째 시도까지 실패 → 예약 `PAYMENT_FAILED` |
+| 🆕 `ALREADY_PAID` | false | 같은 예약에 이미 승인된 결제가 있음(동시 결제·재결제로 이중 승인). 이번 승인은 결제 서버가 **즉시 PG 취소**하고, 예약은 기존 결제 기준으로 유지 → "이미 결제가 완료된 예약입니다", 5.3 재조회 |
 
 **실패 응답** (형식은 5.10)
 
@@ -952,6 +1026,9 @@ curl --request POST \
 | 409 | `AMOUNT_MISMATCH` | 금액이 5.8 응답과 다름 → 시도 `FAILED`, 예약 `PAYMENT_FAILED` (`retryable: false`) |
 | 409 | `INVALID_RESERVATION_STATUS` | 예약이 `PENDING_PAYMENT`가 아님 |
 | 409 | `PAYMENT_DUE_EXPIRED` | `paymentDueAt`이 지남 |
+| 🆕 503 | `PAYMENT_SERVICE_UNAVAILABLE` | 예약 서버 연결 실패 등 서버 간 통신 장애 (`retryable: true`) — 잠시 후 같은 요청을 다시 보내면 됨(같은 `orderId`는 결제 1건만 생성) |
+
+> 5.8(결제 준비)도 서버 간 통신 장애 시 같은 503 `PAYMENT_SERVICE_UNAVAILABLE`을 돌려줍니다.
 
 ---
 
@@ -969,7 +1046,21 @@ curl --request POST \
 }
 ```
 
-> `code` 목록은 #37(LDP-25) 구현과 프론트 연결(PR #86) 과정에서 추가될 수 있습니다. 바뀌면 이 표를 먼저 고칩니다.
+**🆕 `code` 전체 목록** (LDP-25 구현 기준 확정)
+
+| `code` | 상태 | `retryable` | 나오는 곳 |
+|---|---|---|---|
+| `RESERVATION_NOT_FOUND` | 404 | false | 5.8, 5.9 |
+| `NOT_RESERVATION_OWNER` | 403 | false | 5.8, 5.9 |
+| `INVALID_RESERVATION_STATUS` | 409 | false | 5.8, 5.9 |
+| `PAYMENT_DUE_EXPIRED` | 409 | false | 5.8, 5.9 |
+| `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | 409 | false | 5.8 (5.9에서는 200 + `result: FAILED`) |
+| `PAYMENT_ATTEMPT_NOT_FOUND` | 404 | true | 5.9 |
+| `AMOUNT_MISMATCH` | 409 | false | 5.9 |
+| `PAYMENT_SERVICE_UNAVAILABLE` | 503 | true | 5.8, 5.9 |
+| `PAYMENT_DECLINED`, `ALREADY_PAID` | 200 (`result: FAILED`) | true / false | 5.9 응답 본문 |
+
+> 코드가 추가·변경되면 이 표를 먼저 고칩니다.
 
 ---
 
@@ -986,9 +1077,9 @@ curl --request POST \
 > | `PROCESSING` | 승인 요청 접수, PG 처리 중 |
 > | `APPROVED` | 승인 완료 (2차의 `paid`) |
 > | `FAILED` | PG 거절 |
-> | `UNKNOWN` | PG 응답 지연·타임아웃 — 토스 조회로 `APPROVED`/`FAILED` 확정 |
+> | `UNKNOWN` | PG 응답 지연·타임아웃 — 토스 조회로 `APPROVED`/`FAILED` 확정 (대사 배치 구현 예정) |
 > | `REFUND_REQUESTED` | 환불 요청, 처리 중 |
-> | `REFUND_FAILED` | 환불 실패 — 대사 배치가 재시도 |
+> | `REFUND_FAILED` | 환불 실패 — 같은 환불 키로 재요청 시 재시도 (대사 배치 구현 예정, 5.6) |
 > | `REFUNDED` | 환불 완료 (2차의 `refunded`) |
 
 ### 6.1 ⚠️ `POST /api/payments` — 결제 요청 (제거 예정)
@@ -1172,7 +1263,31 @@ payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_ou
 | 중복 제거 ID (`MessageDeduplicationId`) | `eventId` (`payment_outbox.event_id`) |
 | `orderId` | booking-service가 어느 결제 시도(`payment_attempts`)의 결과인지 찾는 데 씀. 환불 이벤트는 없을 수 있음 |
 
-> 페이로드 필드는 #39(LDP-26) 구현 때 확정합니다. 웹훅 큐·결제결과 큐 각각 **DLQ(재시도 초과 큐)**를 둬서, 반복 실패한 메시지가 유실되지 않고 별도로 쌓이게 합니다.
+**🆕 페이로드 필드** (LDP-26 구현 기준 확정, `libs/common/src/sqs/sqs.ts`의 `PaymentResultEvent`)
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `eventId` | string (UUID) | `payment_outbox.event_id`. 중복 제거 ID이자 `payment_result_inbox.event_id`(UNIQUE) |
+| `eventType` | string | 위 4종 |
+| `reservationId` | number | 예약 ID (FIFO 그룹) |
+| `paymentId` | number | 결제 DB `payments.paymentId` |
+| `orderId` | string | 결제 시도 주문번호. **환불 이벤트에는 없을 수 있음** |
+| `amount` | number | 결제 금액 |
+| `retryable` | boolean | `PAYMENT_FAILED`에서 재시도 가능 여부 (나머지는 `false`) |
+| `occurredAt` | string | 발생 시각 (ISO 8601) |
+
+**🆕 전달·처리 규칙**
+
+| 구간 | 규칙 |
+|---|---|
+| 기록 | 결제 상태 변경과 `payment_outbox` INSERT를 **한 트랜잭션**으로 (결과는 저장됐는데 이벤트가 사라지는 일 방지) |
+| 발행 | 발행기가 0.5초마다 미발행 행을 `FOR UPDATE SKIP LOCKED`로 가져가 전송 → `published_at` 기록. 전송 실패 시 그 묶음은 멈추고 다음 주기에 다시(같은 예약의 순서 유지) |
+| 수신 | booking-service가 롱 폴링으로 받아 `payment_result_inbox` 기록 + 예약·시도 상태 변경을 한 트랜잭션으로. 성공한 메시지만 큐에서 삭제 |
+| 중복 | 같은 `eventId`가 다시 오면 inbox UNIQUE로 건너뜀 |
+| 실패 | 처리 실패 시 지우지 않음 → 30초 뒤 재전송, **5번** 받아도 실패하면 DLQ(`payment-result-dlq.fifo`)로 이동 |
+| 로컬 | ElasticMQ(SQS 호환)로 같은 큐 이름·설정 사용 (`docker-compose.yml`의 `elasticmq`) |
+
+> 웹훅 큐·결제결과 큐 각각 **DLQ(재시도 초과 큐)**를 둬서, 반복 실패한 메시지가 유실되지 않고 별도로 쌓이게 합니다.
 
 ---
 
@@ -1244,6 +1359,7 @@ curl --request GET \
 | 429 | Too Many Requests | 챗봇 메시지 전송 제한(IP당 분당 10회) |
 | 500 | Internal Server Error | 마이크로서비스 간 통신 장애 등 |
 | 502 | Bad Gateway | PG 서버 호출/승인 실패 |
+| 🆕 503 | Service Unavailable | 결제 준비·승인 중 서버 간 통신 장애 (`PAYMENT_SERVICE_UNAVAILABLE`, 재시도 가능) |
 
 ---
 
@@ -1255,3 +1371,8 @@ curl --request GET \
 - 결제 웹훅 수신 엔드포인트의 실제 공개 주소(dev: API Gateway+Lambda, prod: 결제 VPC ALB+WAF) 확정 후 6.2 URL 갱신
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
+- 🆕 대사 배치 — `UNKNOWN` 결제를 토스 조회로 확정, `REFUND_FAILED` 자동 재시도 (구현 후 5.9·6장 문구 갱신)
+- 🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환
+- 🆕 관리자 판매 중지 REST API 공개 여부 (현재 gRPC `SetRoomAvailability`만 있음, 4.11)
+- 🆕 관리자 대시보드 점유율 분모: 객실 수 대신 보유 수량(`totalCount`) 합계 사용 (5.4)
+- 🆕 4.8 보유 수량 축소 거절이 404로 나가는 것 → 409로 바꿀지 (gateway 예외 매핑)
