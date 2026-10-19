@@ -3,7 +3,7 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19)
 
 ## 목차
 1. [설계 원칙](#설계-원칙)
@@ -11,7 +11,7 @@
 3. [메인 DB ERD](#메인-db-erd)
 4. [결제 DB ERD](#결제-db-erd)
 5. [DynamoDB · Valkey](#dynamodb--valkey)
-6. [상태 모델](#상태-모델)
+6. [상태 모델](#상태-모델) (예약 · 결제 · 결제 시도 · 객실 재고)
 7. [결제 흐름과 테이블](#결제-흐름과-테이블)
 8. [테이블 정의](#테이블-정의)
 9. [FK · Index](#fk--index)
@@ -131,7 +131,7 @@ erDiagram
     int hotel_id FK
     varchar name
     int capacity
-    int total_count "🆕 V8 객실 타입별 보유 수량, 기본 1"
+    int total_count "🆕 V8 객실 타입별 보유 수량, 기본 1, CHECK >= 1"
     text description "NULL 가능"
     datetime createdAt
     datetime updatedAt
@@ -157,7 +157,7 @@ erDiagram
     date date PK
     int price
     boolean is_available "✏️ V8 관리자 판매 중지 전용 (1 = 판매 중)"
-    int booked_count "🆕 V8 예약된 수, 남은 방 = total_count - booked_count"
+    int booked_count "🆕 V8 예약된 수, 기본 0, CHECK >= 0"
   }
   reservations {
     int reservationId PK
@@ -295,17 +295,18 @@ stateDiagram-v2
   PENDING_PAYMENT --> RESERVED: PAYMENT_APPROVED 이벤트
   PENDING_PAYMENT --> PAYMENT_FAILED: 재시도 불가 실패 (재고 반환)
   PENDING_PAYMENT --> EXPIRED: 30분 경과 + 결제 서버 확인 (재고 반환)
+  PENDING_PAYMENT --> CANCELLED: 사용자 취소 (재고 반환)
   RESERVED --> CANCELLED: 사용자 취소 (재고 반환, 환불 요청)
   RESERVED --> COMPLETED: 체크아웃
 ```
 
 | 상태 | 의미 | 재고 |
 |---|---|---|
-| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 만료 전까지 재시도 가능 | 잡힘 |
-| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 |
-| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조 감지, 최대 시도 횟수 초과) | 반환 |
-| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 |
-| `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 |
+| `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 만료 전까지 재시도 가능 | 잡힘 (`booked_count` +1) |
+| `RESERVED` | 결제 승인, 예약 확정 | 잡힘 (`booked_count` +1) |
+| 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조 감지, 최대 시도 횟수 초과) | 반환 (`booked_count` −1) |
+| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 (만료 배치 구현 예정) | 반환 (`booked_count` −1) |
+| `CANCELLED` | 사용자 취소 (`PENDING_PAYMENT`·`RESERVED`에서 가능). 환불은 결제 쪽에서 진행 | 반환 (`booked_count` −1) |
 | `COMPLETED` | 체크아웃 완료 | - |
 
 일반적인 카드 거절은 예약을 그대로 두고, `payment_attempts`의 해당 시도만 `FAILED`로 남깁니다.
@@ -318,8 +319,8 @@ stateDiagram-v2
   PROCESSING --> APPROVED: 토스 승인
   PROCESSING --> FAILED: 토스 거절
   PROCESSING --> UNKNOWN: 타임아웃
-  UNKNOWN --> APPROVED: 토스 조회
-  UNKNOWN --> FAILED: 토스 조회
+  UNKNOWN --> APPROVED: 토스 조회 (대사 배치, 구현 예정)
+  UNKNOWN --> FAILED: 토스 조회 (대사 배치, 구현 예정)
   APPROVED --> REFUND_REQUESTED: 환불 요청
   REFUND_REQUESTED --> REFUNDED: 토스 취소 성공
   REFUND_REQUESTED --> REFUND_FAILED: 실패 (대사 배치 재시도·알람)
@@ -343,6 +344,28 @@ stateDiagram-v2
 | 승인 요청 후 결과 확인 중 (10분 이내) | `REQUESTED` | 있음 | `CONFIRMING` | 결제 버튼 막기 |
 | 승인 요청 후 10분 경과 | `REQUESTED` | 있음 | `REQUESTED` | 다시 결제 가능 (이중 승인은 `ALREADY_PAID`로 자동 취소) |
 | 결과 확정 | `SUCCEEDED` / `FAILED` | 있음 | 같음 | - |
+
+### 🆕 객실 재고 `room_availabilities` (V8 · #132)
+
+`rooms` 한 줄은 실제 방 1개가 아니라 **객실 타입 1개**이고, `total_count`가 그 타입의 보유 수량입니다. 날짜별로 **예약된 수**(`booked_count`)를 따로 세고, `is_available`은 **관리자 판매 중지**로만 씁니다.
+
+- 남은 방 = `rooms.total_count − room_availabilities.booked_count`
+- 예약 가능 = `is_available = 1` (판매 중) **AND** 남은 방 > 0
+
+| 동작 | 호출 (hotel-service gRPC) | `booked_count` | `is_available` | 비고 |
+|---|---|---|---|---|
+| 예약 생성 | `ReserveRoomAvailability` | 숙박 날짜마다 +1 | 그대로 | 날짜 행을 비관적 락으로 잠그고 확인 → 동시에 들어와도 성공 건수 ≤ 남은 방 |
+| 예약 취소 · 재시도 불가 결제 실패 · (만료) | `ReleaseRoomAvailability` | 숙박 날짜마다 −1 (0이면 건너뜀) | 그대로 | 판매 중지한 날의 예약이 취소돼도 판매 중지가 풀리지 않음 |
+| 관리자 판매 중지 / 재개 | `SetRoomAvailability` | 그대로 | 0 / 1 | 기존 예약은 유지, 새 예약만 막힘 |
+| 관리자 보유 수량 변경 | `UpdateRoom` | 그대로 | 그대로 | 오늘 이후 `booked_count` 최댓값보다 작게 줄이면 거절 |
+
+| V8 전 | V8 후 |
+|---|---|
+| `rooms` 한 줄 = 방 1개, 한 명 예약하면 그날 마감 | 한 줄 = 객실 타입, 보유 수량만큼 예약 |
+| `is_available = 0`이 "예약됨"과 "판매 중지"를 함께 표현 | 예약은 `booked_count`, 판매 중지는 `is_available`로 분리 |
+| 예약 취소 시 `is_available = 1`로 되돌림 → 관리자가 막은 날도 풀림 | `booked_count − 1`만 → 판매 중지 유지 |
+
+> V8 적용 시 기존 달력 행은 "예약 0건, 판매 중"(`booked_count = 0`, `is_available = 1`)으로 초기화했습니다. 기존 `is_available = 0`은 "예약됨"과 "판매 중지"가 섞여 있어 옮길 수 없었고, dev DB는 Flyway 전환 때 새로 만들기로 해서 살릴 예약이 없었습니다(#109 결정 사항).
 
 ## 결제 흐름과 테이블
 
@@ -403,12 +426,14 @@ sequenceDiagram
 | 결제 없이 30분 경과 | `reservations(status, payment_due_at)` 조회 → 결제 서버 확인 | `EXPIRED`, 재고 반환 |
 
 ### 환불 (요청은 PrivateLink, 결과는 SQS)
-1. 사용자 취소 → booking: `RESERVED` → `CANCELLED` (조건부), 재고 반환
-2. booking → 결제: PrivateLink로 요청 (환불용 멱등 키)
+1. 사용자 취소 → booking: `PENDING_PAYMENT`·`RESERVED` → `CANCELLED` (조건부), 재고 반환(`booked_count` −1)
+2. booking → 결제: PrivateLink로 요청 (환불용 멱등 키 — 예약 ID로 항상 같은 값을 만들어 취소가 두 번 와도 환불 1번, #41)
 3. 결제: `APPROVED` → `REFUND_REQUESTED` (조건부)
 4. 결제 → 토스 취소 API (멱등 키)
 5. 한 트랜잭션: `REFUNDED`(또는 `REFUND_FAILED`) + `payment_outbox`
 6. 결제결과 큐 → booking `payment_result_inbox`
+
+> 승인된 결제가 없으면(결제 전 취소) 3~6은 일어나지 않습니다. `REFUND_FAILED`는 같은 환불 키로 다시 요청하면 재시도되며, 자동 재시도는 대사 배치(구현 예정)가 맡습니다.
 
 ## 테이블 정의
 
@@ -496,24 +521,35 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
-> Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2·V3에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
+> Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
+
+### 🆕 CHECK 제약 (메인 V8)
+
+| 테이블 | 제약 | 조건 | 막아 주는 것 |
+|---|---|---|---|
+| `rooms` | `chk_rooms_total_count` | `total_count >= 1` | 보유 수량 0 이하 |
+| `room_availabilities` | `chk_room_availabilities_booked_count` | `booked_count >= 0` | 취소가 중복 반영돼 예약 수가 음수가 되는 것 |
+
+`booked_count <= total_count`는 두 테이블에 걸친 조건이라 DB 제약으로 걸 수 없어서, 예약할 때 행을 잠그고 코드에서 확인합니다.
 
 ## 마이그레이션
 
-**현재 (2026-10-15):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102).
+**현재 (2026-10-16):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 V8, 결제 DB는 V3까지 적용되어 있습니다.
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
 | hotel-service, booking-service, user-service, auth-service | `false` | 메인 DB Flyway (`backend/migrations/`) |
 | payment-service | `false` | 결제 DB Flyway (`backend/apps/payment-service/migrations/`) |
 
-**진행 상황 (2026-10-15, 담당: 백엔드 김좌형)**
+**진행 상황 (2026-10-16, 담당: 백엔드 김좌형)**
 - **결제 DB (#35, PR #63 merge):** V1~V3 적용 완료. 파일 이름 `V{번호}__{설명}.sql`
 - **메인 DB (#74, PR #79 merge):** V1 기준선 + V2 FK 1~5 적용 완료. hotel · booking `synchronize: false`. 메인 DB는 hotel · booking이 함께 쓰므로 공용 폴더 `backend/migrations/`에서 관리
 - **예약 (#36):** V3 · V4 적용 완료
 - **Index 보강 (#85, PR #88):** V5 적용 완료 — 메인 DB 설계의 FK 8개 · Index 모두 반영
 - **user / auth (#102, PR #106 merge):** V6 기준선(users · deleted_user · admins · credentials · admin_credentials) + `synchronize: false`. 서비스 경계를 넘는 참조(`credentials.userId` 등)는 원칙대로 FK 없음
-- **seed (`backend/scripts/seed.ts`):** Flyway가 만든 테이블에 `synchronize: false`로 데이터만 넣음. 여러 번 실행해도 안전(이미 있으면 건너뜀)
+- **결제 시도 승인 요청 시각 (#128, PR #129 merge):** V7
+- **객실 재고 (#109, PR #132 merge):** V8 — 보유 수량·예약 수·CHECK 제약, 기존 달력 초기화
+- **seed (`backend/scripts/seed.ts`):** Flyway가 만든 테이블에 `synchronize: false`로 데이터만 넣음. 여러 번 실행해도 안전. ✏️ V8부터 객실 타입 12개 · 보유 수량 합계 60개, 달력은 오늘부터 365일(`SEED_AVAILABILITY_DAYS`)을 **빠진 날짜만** 채워서 다시 실행하면 기간이 늘어나고 기존 예약 수는 유지됨. 이미 있는 시드 객실 중 보유 수량이 기본값(1)인 것만 정해진 수량으로 맞춤
 
 **목표:** Flyway. 서비스는 `synchronize: false`로 바꾸고, 스키마는 Flyway만 바꿉니다.
 
@@ -545,6 +581,17 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 > 원래 V6 자리에 계획했던 "메인 DB의 `payments` 삭제"는 필요 없어졌습니다. Flyway 기준선(V1)이 메인 DB에 `payments`를 만들지 않고, dev DB도 Flyway 기준으로 새로 만들기 때문입니다.
 
+**🆕 마이그레이션 운영 규칙** (V7·V8을 진행하며 정리, 10-16)
+
+| 규칙 | 이유 |
+|---|---|
+| 테이블·컬럼 변경은 **새 번호 파일**(`V{번호}__{설명}.sql`)로만 | 변경 이력이 Git과 `flyway_schema_history`에 남고 PR로 리뷰됨 |
+| **이미 적용된 파일은 수정하지 않음** | Flyway가 파일 체크섬을 비교해서, 내용이 바뀌면 배포를 멈춤 |
+| 이슈·PR을 만들 때 **다음 번호를 먼저 확인** (develop의 `backend/migrations/` + 열려 있는 PR) | 두 PR이 같은 번호를 쓰면 충돌 — LDP-62는 처음에 V7로 계획했다가 LDP-67이 V7을 써서 V8로 변경 |
+| **번호 순서대로 merge** | 큰 번호가 먼저 적용된 DB에는 작은 번호가 들어가지 못함(Flyway 기본 설정). 순서가 꼬이면 아직 merge 안 된 쪽 번호를 올림 |
+| 엔티티(TypeORM)는 SQL과 똑같이 맞춤, `synchronize`는 항상 `false` | 구조를 정하는 건 SQL, 엔티티는 읽기용. `true`면 Flyway가 만든 FK·제약이 지워짐 |
+| 컬럼을 추가할 때 기존 행의 값을 정함 (기본값 또는 UPDATE) | 예: V3 `payment_due_at` = `createdAt + 30분`, V8 기존 달력 = 예약 0·판매 중 |
+
 **결제 DB**
 | 버전 | 내용 |
 |---|---|
@@ -561,8 +608,8 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 비밀번호 | `users`·`admins` 안에 저장 | `credentials`·`admin_credentials`로 분리 | 유지 |
 | ID 타입 | `users.id`, `user_id`가 varchar | int 자동 증가 | 유지 |
 | 호텔 | `hotel_info` (레스토랑·영업시간 포함) | `hotels` (레스토랑·영업시간 없음) | 유지 (레스토랑은 후보) |
-| 객실 | `rooms.check_status` | 없음 | 유지 |
-| 날짜별 재고 | `reservation_available` | `room_availabilities` | FK 추가 |
+| 객실 | `rooms.check_status` | 없음 | ✏️ 한 줄 = 객실 타입 + 보유 수량 `total_count` (V8) |
+| 날짜별 재고 | `reservation_available` | `room_availabilities` (`is_available` O/X) | FK 추가, ✏️ 예약 수 `booked_count` + 판매 중지 `is_available` 분리 (V8) |
 | 부대시설 신청 | `reservations.pool_access`·`lounge_access` | `reservation_facilities` (스냅샷) | FK 추가 |
 | 예약 상태 | reserved, cancelled | + PENDING_PAYMENT, COMPLETED | + PAYMENT_FAILED, EXPIRED |
 | 결제 | 메인 DB, FK 있음 | 메인 DB, FK 없음 | **결제 DB로 분리**, 멱등·Outbox·Inbox |
@@ -583,7 +630,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - **캐시 저장소:** Redis → Valkey
 
 **확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
-- [x] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조 → 10-15 로컬 DB(V1~V5)로 확인, 모두 일치
+- [x] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조 → 10-15 로컬 DB(V1~V5)로 확인, 모두 일치. V6~V8은 PR마다 임시 DB에 Flyway 적용 후 컬럼 확인(10-15 · 10-16)
 - [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
 
 **후보 (3차 범위 미정)**
@@ -592,3 +639,6 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
 - `room_images` → S3 이전, 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)
 - ~~`room_availabilities.is_available`이 예약으로 막힌 날과 관리자가 닫은 날을 구분하지 못함~~ → V8(#132)에서 해결: 예약은 `booked_count`, 판매 중지는 `is_available`
+- 🆕 **호실(`room_units`) 관리** — 객실 타입 아래 실제 호실(1201호 등), 예약별 호실 배정, 호실 현황판. 메모·현장 추가 청구(포스팅)까지 할지는 범위 결정 필요 (10-16 미팅 안건)
+- 🆕 **예약 고객 정보 스냅샷** — `reservations`에 고객 이름·연락처 복사. 회원이 탈퇴해도 관리자가 예약 주인을 확인할 수 있게 (지금은 `user_id`만 있어서 탈퇴 후 알 수 없음)
+- 🆕 **회원 탈퇴 시 진행 중 예약 처리** — 지금은 탈퇴해도 예약이 그대로 남아 재고를 계속 차지함. 탈퇴 차단 / 자동 취소 중 정책 결정 필요
