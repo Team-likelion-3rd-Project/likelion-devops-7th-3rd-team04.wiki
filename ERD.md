@@ -256,7 +256,7 @@ LDP-62(V8)부터 `rooms` 한 줄은 실제 방이 아니라 **객실 종류**인
 | `reservations.room_id` | ✏️ `reservations.room_type_id` | 예약한 객실 종류 |
 | - | 🆕 `reservations.room_id` | 배정된 호실 (직원이 나중에 배정, 배정 전 NULL) |
 | `room_images.room_id` | ✏️ `room_images.room_type_id` | 사진은 객실 종류 기준 |
-| `room_images.image_base64` | ✏️ `room_images.object_key` | 이미지 파일은 저장소(dev MinIO · prod S3)에 두고 경로만 저장. 주소 앞부분은 환경변수 |
+| `room_images.image_base64` | ✏️ `room_images.object_key` | 이미지 파일은 저장소(dev MinIO · prod S3, 비공개 버킷)에 두고 경로(`room-types/{room_type_id}/{uuid}.{ext}`)만 저장. 보기·올리기는 hotel-service가 발급한 Presigned URL로 접근 (LDP-88) |
 | `room_availabilities.room_id` | ✏️ `room_availabilities.room_type_id` | 날짜별 재고는 객실 종류 기준 |
 | `rooms.total_count` (직접 입력) | `room_types.total_count` (**ACTIVE 호실 수**) | 호실을 추가·점검·삭제할 때 같이 갱신. 직접 입력하지 않음 |
 
