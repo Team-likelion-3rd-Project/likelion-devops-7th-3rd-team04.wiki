@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-20: 🆕 객실 이미지 저장소(S3·MinIO) 전환 — 응답 `images[].imageBase64` → `imageUrl`(Presigned URL)·`objectKey`(4.4), 객실 등록은 사진을 받지 않음(4.5), 객실 수정 `images`는 `{ objectKey }[]`·실패 코드(4.8), 삭제 시 저장소 파일도 삭제(4.9), 사진 업로드 URL 발급(4.18) — LDP-88 #170
 > - 2026-10-20: 🆕 호실 관리 API(4.12~4.17 — 호실 목록·추가·수정·점검), 예약 호실 배정(5.11)·배정 현황(5.12), 예약 응답에 `roomUnitId`·`roomNumber` 추가(5.1), 보유 수량 직접 입력 제거 — 보유 수량 = ACTIVE 호실 수(4.4·4.5·4.8), 호실 관리·배정 실패 코드(5.13) — LDP-89 #171
 > - 2026-10-19: 객실 재고 구조 반영(4.4~4.11 — `totalCount`, 날짜별 `remainingCount`·`isSaleStopped`, 재고 처리 gRPC, LDP-62 #132), 결제 시도 `CONFIRMING` 추가(5.1·5.9, LDP-67 #129), 환불 흐름(5.6), 결제 실패 코드 `ALREADY_PAID`·503 `PAYMENT_SERVICE_UNAVAILABLE`·MOCK 거절 재현(5.9·5.10), 결제 결과 이벤트 페이로드 확정(6.6, LDP-26), 예약 응답의 빈 값 표기를 실제 구현(`""`)에 맞춤 — LDP-70 #138
 > - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
@@ -477,8 +478,9 @@ curl --request GET \
         {
           "imageId": 1,
           "mimeType": "image/jpeg",
-          "imageBase64": "/9j/4AAQSkZJRg...",
-          "sortOrder": 0
+          "sortOrder": 0,
+          "imageUrl": "http://<저장소>/room-images/room-types/1/0f3c8a52-....jpg?X-Amz-Signature=...",
+          "objectKey": "room-types/1/0f3c8a52-6c2e-4b8f-9d1a-2f7e5b3c9a10.jpg"
         }
       ]
     }
@@ -488,6 +490,9 @@ curl --request GET \
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
+| `images[].imageUrl` | string | 🆕 사진 보기용 **Presigned URL** (1시간 뒤 만료). 저장소 버킷이 비공개라 이 주소로만 볼 수 있습니다 — 화면은 `<img src>`에 그대로 씁니다 (LDP-88) |
+| `images[].objectKey` | string | 🆕 저장소 안 사진 경로 `room-types/{roomId}/{uuid}.{ext}`. 객실 수정(4.8) 때 기존 사진을 유지하려면 이 값을 그대로 다시 보냅니다 |
+| `images[].sortOrder` | number | 노출 순서, 0이 대표 사진 |
 | `totalCount` | number | **객실 타입별 보유 수량**. `rooms` 한 줄은 실제 방 1개가 아니라 객실 타입 1개이고, 같은 날짜에 이 수만큼 예약을 받습니다 (LDP-62). 🆕 = 그 객실 종류의 **ACTIVE 호실 수**이며 호실 추가·점검(4.14·4.16)으로만 바뀝니다 (LDP-89) |
 
 ---
@@ -502,7 +507,8 @@ curl --request GET \
 | `capacity` | body | number | Y | 최대 인원 |
 | `totalCount` | body | number | N | 🆕 **무시됨** (LDP-89). 보내도 오류는 나지 않지만 반영되지 않습니다 |
 | `description` | body | string | N | 설명 |
-| `images` | body | array | N | `{mimeType, imageBase64}[]` |
+
+> 🆕 **사진은 등록할 때 받지 않습니다** (LDP-88). 사진 경로에 객실 ID가 들어가서(`room-types/{roomId}/…`), 등록 → 응답의 `roomId`로 업로드 URL 발급(4.18) → 저장소에 업로드 → 객실 수정(4.8)의 `images`로 붙입니다. 관리자 화면은 이 순서를 자동으로 처리합니다.
 
 > 객실을 등록해도 날짜별 판매 정보(4.10)는 만들어지지 않습니다. 지금은 시드(`backend/scripts/seed.ts`)가 오늘부터 365일치를 채웁니다.
 
@@ -516,14 +522,11 @@ curl --request POST \
   --data '{
     "name": "디럭스 더블룸",
     "capacity": 2,
-    "description": "시티뷰를 갖춘 넓은 더블룸입니다.",
-    "images": [
-      { "mimeType": "image/jpeg", "imageBase64": "/9j/4AAQSkZJRg..." }
-    ]
+    "description": "시티뷰를 갖춘 넓은 더블룸입니다."
   }'
 ```
 
-**응답 (201 Created)**: 4.4의 항목 1개 형태
+**응답 (201 Created)**: 4.4의 항목 1개 형태 (`images`는 빈 배열)
 
 ---
 
@@ -578,7 +581,18 @@ curl --request GET \
 ---
 
 ### 4.8 `PUT /api/hotels/{hotelId}/rooms/{roomId}` — 객실 수정
-인증 필요(Admin). `images`는 항상 전체 교체됩니다 — 기존 이미지를 유지하려면 요청 바디에 그대로 포함해서 다시 보내야 합니다. 요청/응답 형태는 4.5와 동일.
+인증 필요(Admin). `images`는 항상 전체 교체됩니다 — 기존 이미지를 유지하려면 요청 바디에 그대로 포함해서 다시 보내야 합니다(비우면 기존 사진이 모두 삭제됨). 응답은 4.4의 항목 1개 형태.
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `hotelId`·`roomId` | path | number | Y | 호텔·객실 종류 PK |
+| `name` | body | string | Y | 객실명 |
+| `capacity` | body | number | Y | 최대 인원 |
+| `description` | body | string | N | 설명 |
+| `images` | body | array | N | 🆕 `{ objectKey }[]` — 업로드 URL(4.18)로 올린 사진의 `objectKey`, 기존 사진은 4.4 응답의 `objectKey`. 배열 순서 = 노출 순서 (LDP-88) |
+
+- 🆕 서버는 각 `objectKey`가 **이 객실 경로(`room-types/{roomId}/`)**인지, 저장소에 **실제로 올라갔는지** 확인합니다. 파일 형식은 저장소에 기록된 값을 씁니다.
+- 🆕 새 목록에서 빠진 기존 사진은 저장소에서도 지웁니다.
 
 🆕 `totalCount`(보유 수량)는 **보내도 무시**합니다 (LDP-89). 보유 수량은 ACTIVE 호실 수라 호실 추가(4.14)·점검(4.16)으로 바뀌고, 예약보다 적게 줄이는 경우는 점검 API가 409 `ROOM_UNIT_OVERBOOKING`으로 막습니다. (이전의 "보유 수량 축소 거절 404"는 없어졌습니다.)
 
@@ -592,15 +606,23 @@ curl --request PUT \
     "capacity": 2,
     "description": "시티뷰를 갖춘 넓은 더블룸입니다.",
     "images": [
-      { "mimeType": "image/jpeg", "imageBase64": "/9j/4AAQSkZJRg..." }
+      { "objectKey": "room-types/1/0f3c8a52-6c2e-4b8f-9d1a-2f7e5b3c9a10.jpg" }
     ]
   }'
 ```
 
+**실패 응답**
+| 상태 | 상황 | `message` 예 |
+|---|---|---|
+| 404 | 호텔·객실이 없음 | `존재하지 않는 객실입니다.` |
+| 400 | 🆕 다른 객실·다른 경로의 사진 | `이 객실의 사진 경로가 아닙니다.` |
+| 400 | 🆕 업로드 URL만 받고 올리지 않은 사진 | `업로드되지 않은 이미지입니다. 사진을 다시 올려 주세요.` |
+| 400 | 🆕 JPG·PNG·WEBP가 아닌 파일 | `JPG·PNG·WEBP 이미지만 등록할 수 있습니다.` |
+
 ---
 
 ### 4.9 `DELETE /api/hotels/{hotelId}/rooms/{roomId}` — 객실 삭제
-인증 필요(Admin). 연관된 이미지·예약 가능일도 함께 삭제됩니다.
+인증 필요(Admin). 연관된 이미지·예약 가능일도 함께 삭제됩니다. 🆕 저장소(S3·MinIO)의 사진 파일도 함께 지웁니다 (LDP-88).
 
 ```shell
 curl --request DELETE \
@@ -808,6 +830,51 @@ curl --request GET \
 ```
 
 **응답 (200 OK)**: `{ "units": [RoomUnit, ...] }`
+
+---
+
+### 4.18 🆕 `POST /api/hotels/{hotelId}/rooms/{roomId}/images/upload-url` — 객실 사진 업로드 URL 발급
+인증 필요(Admin). 객실 사진을 저장소(dev MinIO · prod S3)에 **브라우저가 직접 올릴** Presigned URL을 발급합니다 (LDP-88). 버킷은 비공개이고, 사진 파일은 api-gateway·hotel-service를 거치지 않습니다.
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `hotelId`·`roomId` | path | number | Y | 호텔·객실 종류 PK. 사진 경로에 `roomId`가 들어갑니다 |
+| `mimeType` | body | string | Y | `image/jpeg` / `image/png` / `image/webp` |
+| `size` | body | number | Y | 파일 크기(byte), 5MB(5242880) 이하 |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/hotels/1/rooms/1/images/upload-url" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "mimeType": "image/jpeg", "size": 204800 }'
+```
+
+**응답 (201 Created)**
+```json
+{
+  "uploadUrl": "http://<저장소>/room-images/room-types/1/0f3c8a52-....jpg?X-Amz-Signature=...",
+  "objectKey": "room-types/1/0f3c8a52-6c2e-4b8f-9d1a-2f7e5b3c9a10.jpg",
+  "expiresIn": 300
+}
+```
+
+**사용 순서**
+1. 이 API로 `uploadUrl`·`objectKey`를 받습니다. 경로(키)는 서버가 정합니다: `room-types/{roomId}/{uuid}.{ext}`
+2. 브라우저가 `uploadUrl`로 파일을 **PUT**합니다. `Content-Type`과 파일 크기는 요청할 때 보낸 값과 **같아야** 합니다 — 서명에 들어가 있어 다르면 저장소가 403으로 거절합니다. 5분 뒤 만료.
+   ```shell
+   curl --request PUT --url "<uploadUrl>" --header "Content-Type: image/jpeg" --data-binary @room.jpg
+   ```
+3. 객실 수정(4.8)의 `images`에 `{ "objectKey": "..." }`로 넣습니다.
+
+**실패 응답**
+| 상태 | 상황 |
+|---|---|
+| 400 | JPG·PNG·WEBP가 아니거나 5MB 초과 |
+| 403 | 관리자 권한 없음 |
+| 404 | 호텔·객실이 없음 (`존재하지 않는 객실입니다.`) |
+
+> 업로드 URL만 받고 객실 수정에 쓰지 않은 파일은 저장소에 남습니다 — 버킷 수명주기로 정리할 예정입니다 (인프라).
 
 ---
 
