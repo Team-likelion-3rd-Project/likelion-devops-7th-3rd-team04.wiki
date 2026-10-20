@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-20: 🆕 호실 관리 API(4.12~4.17 — 호실 목록·추가·수정·점검), 예약 호실 배정(5.11)·배정 현황(5.12), 예약 응답에 `roomUnitId`·`roomNumber` 추가(5.1), 보유 수량 직접 입력 제거 — 보유 수량 = ACTIVE 호실 수(4.4·4.5·4.8), 호실 관리·배정 실패 코드(5.13) — LDP-89 #171
 > - 2026-10-19: 객실 재고 구조 반영(4.4~4.11 — `totalCount`, 날짜별 `remainingCount`·`isSaleStopped`, 재고 처리 gRPC, LDP-62 #132), 결제 시도 `CONFIRMING` 추가(5.1·5.9, LDP-67 #129), 환불 흐름(5.6), 결제 실패 코드 `ALREADY_PAID`·503 `PAYMENT_SERVICE_UNAVAILABLE`·MOCK 거절 재현(5.9·5.10), 결제 결과 이벤트 페이로드 확정(6.6, LDP-26), 예약 응답의 빈 값 표기를 실제 구현(`""`)에 맞춤 — LDP-70 #138
 > - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
 
@@ -487,7 +488,7 @@ curl --request GET \
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| `totalCount` | number | 🆕 **객실 타입별 보유 수량**. `rooms` 한 줄은 실제 방 1개가 아니라 객실 타입 1개이고, 같은 날짜에 이 수만큼 예약을 받습니다 (LDP-62) |
+| `totalCount` | number | **객실 타입별 보유 수량**. `rooms` 한 줄은 실제 방 1개가 아니라 객실 타입 1개이고, 같은 날짜에 이 수만큼 예약을 받습니다 (LDP-62). 🆕 = 그 객실 종류의 **ACTIVE 호실 수**이며 호실 추가·점검(4.14·4.16)으로만 바뀝니다 (LDP-89) |
 
 ---
 
@@ -499,11 +500,13 @@ curl --request GET \
 | `hotelId` | path | number | Y | 호텔 PK |
 | `name` | body | string | Y | 객실명 |
 | `capacity` | body | number | Y | 최대 인원 |
-| `totalCount` | body | number | N | 🆕 보유 수량(1 이상). 생략하면 1 |
+| `totalCount` | body | number | N | 🆕 **무시됨** (LDP-89). 보내도 오류는 나지 않지만 반영되지 않습니다 |
 | `description` | body | string | N | 설명 |
 | `images` | body | array | N | `{mimeType, imageBase64}[]` |
 
 > 객실을 등록해도 날짜별 판매 정보(4.10)는 만들어지지 않습니다. 지금은 시드(`backend/scripts/seed.ts`)가 오늘부터 365일치를 채웁니다.
+
+> 🆕 새 객실 종류는 **보유 수량 0**으로 만들어집니다. 호실을 추가(4.14)해야 예약을 받을 수 있습니다 (LDP-89).
 
 ```shell
 curl --request POST \
@@ -513,7 +516,6 @@ curl --request POST \
   --data '{
     "name": "디럭스 더블룸",
     "capacity": 2,
-    "totalCount": 10,
     "description": "시티뷰를 갖춘 넓은 더블룸입니다.",
     "images": [
       { "mimeType": "image/jpeg", "imageBase64": "/9j/4AAQSkZJRg..." }
@@ -578,16 +580,7 @@ curl --request GET \
 ### 4.8 `PUT /api/hotels/{hotelId}/rooms/{roomId}` — 객실 수정
 인증 필요(Admin). `images`는 항상 전체 교체됩니다 — 기존 이미지를 유지하려면 요청 바디에 그대로 포함해서 다시 보내야 합니다. 요청/응답 형태는 4.5와 동일.
 
-🆕 `totalCount`(보유 수량)는 보냈을 때만 바뀌고, **생략하면 기존 값을 유지**합니다. 오늘 이후 날짜 중 이미 예약된 수(`booked_count`)보다 적게 줄이면 거절합니다.
-
-**응답 (404) — 보유 수량을 예약된 수보다 적게 줄임** (현재 gateway가 404로 내보냄)
-```json
-{
-  "statusCode": 404,
-  "message": "이미 예약된 수(최대 4개)보다 보유 수량을 적게 줄일 수 없습니다.",
-  "error": "Not Found"
-}
-```
+🆕 `totalCount`(보유 수량)는 **보내도 무시**합니다 (LDP-89). 보유 수량은 ACTIVE 호실 수라 호실 추가(4.14)·점검(4.16)으로 바뀌고, 예약보다 적게 줄이는 경우는 점검 API가 409 `ROOM_UNIT_OVERBOOKING`으로 막습니다. (이전의 "보유 수량 축소 거절 404"는 없어졌습니다.)
 
 ```shell
 curl --request PUT \
@@ -677,11 +670,144 @@ LDP-62부터 날짜별 재고는 **예약된 수(`booked_count`)**로 세고, `i
 
 | RPC (`hotel.proto`) | 호출하는 곳 | 하는 일 |
 |---|---|---|
-| `ReserveRoomAvailability` | booking-service — 예약 생성(5.2) | 숙박 날짜 행을 잠그고(비관적 락) 모든 날짜가 판매 중 + 남은 방 1개 이상인지 확인 → 날짜별 `booked_count + 1`, 요금 합계 반환. 동시에 들어와도 성공 건수는 남은 방 수를 넘지 않음 |
+| `ReserveRoomAvailability` | booking-service — 예약 생성(5.2) | 숙박 날짜 행을 잠그고(비관적 락) 모든 날짜가 판매 중 + 남은 방 1개 이상인지 확인 → 날짜별 `booked_count + 1`, 요금 합계 반환. 동시에 들어와도 성공 건수는 남은 방 수를 넘지 않음. 🆕 객실 종류 행은 공유 락으로 읽어, 호실 점검(4.16)과 동시에 일어나도 오버부킹이 생기지 않음 |
 | `ReleaseRoomAvailability` (🆕) | booking-service — 예약 취소(5.6), 재시도 불가 결제 실패 | 날짜별 `booked_count − 1` (0이면 건너뜀). 판매 중지는 유지 |
 | `SetRoomAvailability` (의미 변경) | 관리자 판매 중지/재개 (REST 미공개) | `is_available`만 변경, 예약 수는 그대로. 판매 중지해도 기존 예약은 유지되고 새 예약만 막힘 |
 
 > 관리자 판매 중지 REST API는 아직 없습니다 (9장 후속 논의).
+
+---
+
+### 4.12 🆕 호실 관리 API — 공통 (LDP-89)
+
+**호실** = 실제 방 한 칸(201호 등). **객실 종류**(4.4의 `rooms` 한 줄, `roomId`) 아래에 속합니다. 예약은 객실 종류의 재고만 잡고 **자동 배정하지 않으며**, 직원이 나중에 호실을 배정합니다(5.11).
+
+- 모두 **관리자 전용** (관리자 토큰, 아니면 403)
+- 실패 응답은 결제 API와 같은 형식 `{ statusCode, error, code, message, retryable }` (5.10). 코드 목록은 5.13
+- API의 `roomId`는 지금처럼 **객실 종류** ID, 호실은 `roomUnitId`
+- 호실 **삭제는 없습니다** — 점검 처리(4.16)로 대신해 배정 이력을 보존합니다
+- 보유 수량(`totalCount`) = 그 객실 종류의 ACTIVE 호실 수
+
+**호실 응답 형식 (RoomUnit)**
+```json
+{
+  "roomUnitId": 1,
+  "roomId": 1,
+  "roomName": "디럭스 더블룸",
+  "hotelId": 1,
+  "roomNumber": "201",
+  "floor": 2,
+  "status": "ACTIVE"
+}
+```
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `roomUnitId` | number | 호실 PK |
+| `roomId` | number | 객실 종류 ID |
+| `roomName` | string | 객실 종류 이름 |
+| `roomNumber` | string | 방 번호 (같은 지점 안에서 중복 불가) |
+| `floor` | number \| null | 층. 없으면 `null` |
+| `status` | string | `ACTIVE`(사용 중) / `OUT_OF_SERVICE`(점검) |
+
+---
+
+### 4.13 🆕 `GET /api/hotels/{hotelId}/rooms/{roomId}/units` — 객실 종류별 호실 목록
+인증 필요(Admin). 방 번호 순.
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/hotels/1/rooms/1/units" \
+  --header "Authorization: Bearer <adminAccessToken>"
+```
+
+**응답 (200 OK)**: `{ "units": [RoomUnit, ...] }`
+
+**응답 (404)**: `HOTEL_NOT_FOUND`, `ROOM_NOT_FOUND`(다른 지점의 객실 종류 포함)
+
+---
+
+### 4.14 🆕 `POST /api/hotels/{hotelId}/rooms/{roomId}/units` — 호실 추가
+인증 필요(Admin). `ACTIVE`로 만들고, 객실 종류의 보유 수량이 **1 늘어납니다**.
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `roomNumber` | body | string | Y | 방 번호. 영문·숫자·하이픈 1~20자 (`201`, `B101`, `1201-A`) |
+| `floor` | body | number | N | 층 (-10~200). 생략하면 없음 |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/hotels/1/rooms/1/units" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "roomNumber": "211", "floor": 2 }'
+```
+
+**응답 (201 Created)**: RoomUnit
+
+**응답 (409)**: `ROOM_NUMBER_DUPLICATED` — 같은 지점에 같은 방 번호가 있음 (다른 객실 종류여도)
+
+---
+
+### 4.15 🆕 `PUT /api/hotels/{hotelId}/units/{roomUnitId}` — 호실 수정
+인증 필요(Admin). 요청은 4.14와 같습니다. 방 번호·층만 바꾸고, 상태는 4.16으로 바꿉니다. `floor`를 빼면 층 정보가 지워집니다.
+
+**응답 (200 OK)**: RoomUnit
+
+**응답**: 404 `ROOM_UNIT_NOT_FOUND`(다른 지점 호실 포함), 409 `ROOM_NUMBER_DUPLICATED`
+
+---
+
+### 4.16 🆕 `PUT /api/hotels/{hotelId}/units/{roomUnitId}/status` — 점검 처리·해제
+인증 필요(Admin).
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `status` | body | string | Y | `OUT_OF_SERVICE`(점검) 또는 `ACTIVE`(해제) |
+
+```shell
+curl --request PUT \
+  --url "http://localhost:3000/api/hotels/1/units/1/status" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "status": "OUT_OF_SERVICE" }'
+```
+
+| 동작 | 보유 수량 | 거절 조건 |
+|---|---|---|
+| 점검 (`OUT_OF_SERVICE`) | −1 | ① 이 호실에 **앞으로 이용할 배정**(체크아웃이 오늘 이후인 결제 대기·예약 확정)이 있음 → 409 `ROOM_UNIT_HAS_ASSIGNMENTS` (먼저 다른 호실로 옮기기, 5.11) ② 오늘 이후 **어느 날이든** 그 객실 종류의 예약 수가 새 보유 수량보다 많음 → 409 `ROOM_UNIT_OVERBOOKING` |
+| 해제 (`ACTIVE`) | +1 | 없음 |
+
+**응답 (200 OK)**: RoomUnit
+
+**응답 (409) 예시**
+```json
+{
+  "statusCode": 409,
+  "error": "Conflict",
+  "code": "ROOM_UNIT_OVERBOOKING",
+  "message": "이 호실을 점검하면 사용 가능한 방(2개)보다 이미 받은 예약(최대 3건)이 많아집니다.",
+  "retryable": false
+}
+```
+
+---
+
+### 4.17 🆕 `GET /api/hotels/{hotelId}/units` — 지점 전체 호실 목록
+인증 필요(Admin).
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `status` | query | string | N | `ACTIVE` / `OUT_OF_SERVICE` |
+| `roomId` | query | number | N | 객실 종류로 거르기 |
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/hotels/1/units?status=ACTIVE&roomId=1" \
+  --header "Authorization: Bearer <adminAccessToken>"
+```
+
+**응답 (200 OK)**: `{ "units": [RoomUnit, ...] }`
 
 ---
 
@@ -711,19 +837,23 @@ curl --request GET \
       "guestCount": 2,
       "hotelId": 1,
       "paymentDueAt": "2026-08-16T10:30:00Z",
-      "lastPaymentAttemptStatus": "FAILED"
+      "lastPaymentAttemptStatus": "FAILED",
+      "roomUnitId": 3,
+      "roomNumber": "203"
     }
   ]
 }
 ```
 
-**예약 항목 필드 (5.1~5.3, 5.5, 5.6 공통)**
+**예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11 공통)**
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `status` | string | 예약 상태 (아래 표) |
 | `paymentDueAt` | string | 🆕 결제 마감 시각(예약 생성 + 30분, ISO 8601). 이 시각이 지나면 결제할 수 없고 만료 배치가 `EXPIRED`로 바꿈(만료 배치는 구현 예정). 값이 없으면 빈 문자열 `""` |
 | `lastPaymentAttemptStatus` | string | 🆕 가장 최근 결제 시도 상태 (아래 표). 결제를 시도한 적 없으면 빈 문자열 `""` |
+| `roomUnitId` | number \| null | 🆕 배정된 호실(4.12). **배정 전 `null`** (LDP-89) |
+| `roomNumber` | string | 🆕 배정된 방 번호. 배정 전 빈 문자열 `""` |
 
 | `lastPaymentAttemptStatus` | 의미 | 결제 버튼 |
 |---|---|---|
@@ -1064,6 +1194,106 @@ curl --request POST \
 
 ---
 
+### 5.11 🆕 `PUT /api/bookings/{reservationId}/room-unit` — 예약 호실 배정·변경·해제
+인증 필요(Admin). 예약에 호실을 배정합니다. 이미 배정돼 있으면 바꾸고, `null`이면 해제합니다 (LDP-89).
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `reservationId` | path | number | Y | 예약 PK |
+| `roomUnitId` | body | number \| null | Y | 배정할 호실. **`null` = 배정 해제**. 필드를 아예 빼면 400 (실수로 해제되지 않게) |
+
+```shell
+curl --request PUT \
+  --url "http://localhost:3000/api/bookings/12/room-unit" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "roomUnitId": 1 }'
+```
+
+**응답 (200 OK)**: 5.1 예약 항목 (`roomUnitId`·`roomNumber` 채워짐)
+
+| 규칙 | 어기면 |
+|---|---|
+| 예약이 결제 대기(`PENDING_PAYMENT`)·예약 확정(`RESERVED`) | 409 `INVALID_RESERVATION_STATUS` |
+| 호실이 예약과 **같은 객실 종류·같은 지점**이고 `ACTIVE` | 409 `ROOM_UNIT_NOT_ASSIGNABLE` |
+| 같은 호실·겹치는 기간(체크인 < 상대 체크아웃 && 체크아웃 > 상대 체크인)에 다른 배정 없음 | 409 `ROOM_UNIT_ASSIGNMENT_CONFLICT` |
+| 두 직원이 동시에 같은 호실을 배정하면 **하나만 성공** (호실별 DB 잠금, 최대 5초 대기) | 나머지는 409 `ROOM_UNIT_ASSIGNMENT_CONFLICT`, 잠금 대기 초과면 409 `ROOM_UNIT_BUSY`(`retryable: true`) |
+
+> 체크아웃 날짜와 다음 손님 체크인 날짜가 같은 날이면 겹치지 않습니다 (11/3 체크아웃 → 같은 방 11/3 체크인 가능).
+> 취소·만료·결제 실패된 예약에 남은 배정은 호실을 막지 않습니다.
+
+---
+
+### 5.12 🆕 `GET /api/hotels/{hotelId}/unit-assignments` — 기간별 호실 배정 현황
+인증 필요(Admin). 호실마다 기간과 겹치는 배정 예약과, **아직 배정 안 된 예약**(직원이 배정할 목록)을 돌려줍니다 (LDP-89). 주소는 hotels 아래지만 배정 정보라 5장에 둡니다.
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `startDate` | query | string | Y | 시작일(포함), `YYYY-MM-DD` |
+| `endDate` | query | string | Y | 종료일(포함). 시작일부터 **최대 31일** |
+| `roomId` | query | number | N | 객실 종류로 거르기 |
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/hotels/1/unit-assignments?startDate=2026-11-01&endDate=2026-11-07&roomId=1" \
+  --header "Authorization: Bearer <adminAccessToken>"
+```
+
+**응답 (200 OK)**
+```json
+{
+  "hotelId": 1,
+  "startDate": "2026-11-01",
+  "endDate": "2026-11-07",
+  "units": [
+    {
+      "roomUnitId": 1, "roomNumber": "201", "floor": 2,
+      "roomId": 1, "roomName": "디럭스 더블룸", "hotelId": 1, "status": "ACTIVE",
+      "assignments": [
+        {
+          "reservationId": 12, "checkInDate": "2026-11-01", "checkOutDate": "2026-11-03",
+          "reservationStatus": "RESERVED", "userId": 7, "guestName": "홍길동"
+        }
+      ]
+    }
+  ],
+  "unassigned": [
+    { "reservationId": 15, "roomId": 1, "checkInDate": "2026-11-02", "checkOutDate": "2026-11-04",
+      "reservationStatus": "PENDING_PAYMENT", "userId": 9, "guestName": "김철수" }
+  ]
+}
+```
+
+- `units`에는 점검 중 호실도 포함됩니다 (`status`로 구분)
+- `assignments`·`unassigned`에는 **결제 대기·예약 확정** 예약만 (취소·만료·결제 실패·완료 제외). 숙박 기간이 조회 기간과 하루라도 겹치면 포함
+- `guestName`은 회원 정보에서 조회합니다. 조회에 실패하면 빈 문자열 `""`(목록은 그대로 보임)
+- 400: 날짜 형식 오류, 종료일 < 시작일, 31일 초과 (`INVALID_DATE_RANGE`)
+
+---
+
+### 5.13 🆕 호실 관리·배정 실패 코드 (4.12~4.17, 5.11, 5.12)
+
+응답 형식은 5.10과 같습니다.
+
+| `code` | 상태 | `retryable` | 상황 |
+|---|---|---|---|
+| `HOTEL_NOT_FOUND` | 404 | false | 호텔이 없음 |
+| `ROOM_NOT_FOUND` | 404 | false | 객실 종류가 없음 (다른 지점 것 포함) |
+| `ROOM_UNIT_NOT_FOUND` | 404 | false | 호실이 없음 (다른 지점 호실 포함) |
+| `RESERVATION_NOT_FOUND` | 404 | false | 예약이 없음 |
+| `ROOM_NUMBER_DUPLICATED` | 409 | false | 같은 지점에 같은 방 번호 |
+| `ROOM_UNIT_OVERBOOKING` | 409 | false | 점검하면 예약 수가 보유 수량을 넘음 |
+| `ROOM_UNIT_HAS_ASSIGNMENTS` | 409 | false | 점검하려는 호실에 미래 배정이 있음 |
+| `ROOM_UNIT_NOT_ASSIGNABLE` | 409 | false | 다른 객실 종류·다른 지점 호실이거나 점검 중 |
+| `ROOM_UNIT_ASSIGNMENT_CONFLICT` | 409 | false | 같은 호실·겹치는 기간에 다른 배정 있음 |
+| `ROOM_UNIT_BUSY` | 409 | true | 다른 직원이 같은 호실을 배정하는 중 (잠시 후 재시도) |
+| `INVALID_RESERVATION_STATUS` | 409 | false | 취소·만료·결제 실패·완료된 예약에 배정 |
+| `INVALID_DATE_RANGE` | 400 | false | 배정 현황 기간 오류 (5.12) |
+| (ValidationPipe) | 400 | - | 방 번호·층·상태·날짜 형식 (`code` 없이 NestJS 기본 형식) |
+| `HOTEL_SERVICE_UNAVAILABLE`, `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 서버 간 통신 장애 |
+
+---
+
 ## 6. PaymentService API — 토스페이먼츠 연동 · 결제 VPC 분리 반영
 
 > **변경 요약**(2026-10-08 회의 확정): 결제는 별도 VPC(prod)/별도 VM+Tailscale ACL(dev)로 분리됩니다. 메인→결제는 PrivateLink로 직접 호출, 결제→메인은 새 연결 없이 **SQS 이벤트**만 발행합니다. 환불도 결제 요청과 동일하게 SQS 사용. 외부 PG 웹훅은 api-gateway가 아니라 **결제 VPC/VM 자체 ALB+WAF**(또는 dev는 API Gateway+Lambda+SQS 웹훅 큐)로 직접 받습니다.
@@ -1355,11 +1585,11 @@ curl --request GET \
 | 401 | Unauthorized | 토큰 없음/만료, 비밀번호 불일치 |
 | 403 | Forbidden | 본인 소유 아님, 관리자 권한 없음 |
 | 404 | Not Found | 존재하지 않는 리소스(회원/호텔/객실/예약/결제) |
-| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약), 🆕 결제 마감 경과·결제 시도 5회 초과·금액 불일치 |
+| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약), 🆕 결제 마감 경과·결제 시도 5회 초과·금액 불일치, 🆕 방 번호 중복·점검 거절·호실 배정 충돌 (5.13) |
 | 429 | Too Many Requests | 챗봇 메시지 전송 제한(IP당 분당 10회) |
 | 500 | Internal Server Error | 마이크로서비스 간 통신 장애 등 |
 | 502 | Bad Gateway | PG 서버 호출/승인 실패 |
-| 🆕 503 | Service Unavailable | 결제 준비·승인 중 서버 간 통신 장애 (`PAYMENT_SERVICE_UNAVAILABLE`, 재시도 가능) |
+| 🆕 503 | Service Unavailable | 결제 준비·승인 중 서버 간 통신 장애 (`PAYMENT_SERVICE_UNAVAILABLE`, 재시도 가능), 🆕 호실 관리·배정 중 통신 장애 (5.13) |
 
 ---
 
@@ -1375,4 +1605,6 @@ curl --request GET \
 - 🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환
 - 🆕 관리자 판매 중지 REST API 공개 여부 (현재 gRPC `SetRoomAvailability`만 있음, 4.11)
 - 🆕 관리자 대시보드 점유율 분모: 객실 수 대신 보유 수량(`totalCount`) 합계 사용 (5.4)
-- 🆕 4.8 보유 수량 축소 거절이 404로 나가는 것 → 409로 바꿀지 (gateway 예외 매핑)
+- ~~🆕 4.8 보유 수량 축소 거절이 404로 나가는 것 → 409로 바꿀지~~ → LDP-89에서 보유 수량 직접 입력이 없어져 해당 없음 (축소는 점검 API의 409 `ROOM_UNIT_OVERBOOKING`)
+- 🆕 호실 점검(4.16)의 "미래 배정 확인"은 gateway가 점검 직전에 booking-service에 묻는 방식이라, 확인과 점검 사이 아주 짧은 순간에 같은 호실 배정이 끼어들 수 있음 — 생기면 배정 현황(5.12)에 점검 중 호실의 배정으로 보이므로 직원이 옮기면 됨. 오버부킹(예약 수 > 방 수)은 DB 잠금으로 막혀 있음 (LDP-89)
+- 🆕 관리자 대시보드 점유율: 호실 배정 기준(배정된 호실 수 / ACTIVE 호실 수)으로 바꿀지 (5.4)

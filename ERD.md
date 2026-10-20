@@ -569,8 +569,8 @@ ALTER TABLE payments
 | 7 | 메인 | `payment_result_inbox.reservation_id` → `reservations.reservationId` | RESTRICT | 같은 이유 | ✅ 메인 V4 (#36) |
 | 8 | 메인 | `payment_result_inbox.attempt_id` → `payment_attempts.attempt_id` | RESTRICT | 결과와 시도를 연결 (NULL 허용) | ✅ 메인 V4 (#36) |
 | 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
-| 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | 예정 (LDP-82 확정, 마이그레이션 별도) |
-| 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | 예정 (LDP-83 확정, 마이그레이션 별도) |
+| 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | ✅ 메인 V9 (#182) |
+| 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | ✅ 메인 V9 (#182) |
 
 FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
@@ -580,10 +580,10 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 |---|---|---|
 | `reservations` | (`user_id`) | 내 예약 조회 |
 | `reservations` | (`room_type_id`, `check_in_date`) | 객실 종류별 기간 조회 (V5, 이름 LDP-82) |
-| `reservations` | 🆕 (`room_id`, `check_in_date`) | 호실 배정 시 겹치는 예약 확인, 호실 현황 (LDP-82 예정) |
-| 🆕 `rooms` | UNIQUE (`hotel_id`, `room_number`), (`room_type_id`, `status`) | 같은 지점 방 번호 중복 방지, 종류별 사용 가능 호실 조회 (LDP-82 예정) |
+| `reservations` | 🆕 (`room_id`, `check_in_date`) | 호실 배정 시 겹치는 예약 확인, 호실 현황 (✅ V9, 사용 LDP-89) |
+| 🆕 `rooms` | UNIQUE (`hotel_id`, `room_number`), (`room_type_id`, `status`) | 같은 지점 방 번호 중복 방지, 종류별 사용 가능 호실 조회 (✅ V9) |
 | `reservations` | 🆕 (`status`, `payment_due_at`) | 결제 대기 만료 배치 |
-| `reservations` | 🆕 (`linked_reservation_id`) | 원래 예약의 연장분 조회 (LDP-83 예정) |
+| `reservations` | 🆕 (`linked_reservation_id`) | 원래 예약의 연장분 조회 (✅ V9) |
 | `payment_attempts` | UNIQUE (`idempotency_key`), UNIQUE (`pg_order_id`) | 멱등, 주문번호로 시도 조회 |
 | `payment_result_inbox` | UNIQUE (`event_id`) | 이벤트 중복 방지 |
 | `payments` | UNIQUE (`idempotency_key`), UNIQUE (`payment_key`), UNIQUE (`refund_idempotency_key`) | 멱등, PG 식별자 중복 방지 |
@@ -652,8 +652,8 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V6 | ✅ user/auth 기준선: users · deleted_user · admins · credentials · admin_credentials 생성 (synchronize가 만들던 구조 그대로, UNIQUE 이름만 정리) (#102) |
 | V7 | ✅ `payment_attempts.confirm_requested_at` 추가 — 승인 요청 시각으로 "결과 확인 중(CONFIRMING)"과 "결제 준비만 함" 구분 (#128, PR #129) |
 | V8 | ✅ `rooms.total_count`(보유 수량), `room_availabilities.booked_count`(예약 수) 추가, `is_available` = 판매 중지 전용 (#109, PR #132) |
-
-| 예정 | 🆕 LDP-82 확정 구조 반영: `rooms` → `room_types` 이름 변경, 객실 종류 컬럼 `room_type_id`로 변경, 호실 `rooms` 생성, `reservations.room_id`(배정 호실) 추가, `room_images.object_key`, CHECK `>= 0`. 이미지 S3 전환과 번호를 나눌 예정 — 번호는 이슈·PR 생성 시 확정(운영 규칙 참고). 기존 객실 종류의 `total_count`가 0이 되지 않게 시드가 보유 수량만큼 호실을 만든 뒤 맞춤 |
+| V9 | ✅ LDP-82·83 확정 구조: `rooms` → `room_types` 이름 변경(객실 종류 컬럼 `room_type_id`), 실제 호실 `rooms` 생성(FK 10, UNIQUE (`hotel_id`, `room_number`)), `reservations`에 `room_type_id` 이름 변경·`room_id`(배정 호실)·`linked_reservation_id`(FK 11)·`created_by_admin_id`·`created_by_admin_name`·`cancelled_by_admin_id`·`cancel_reason` 추가, CHECK `total_count >= 0`. 시드가 보유 수량만큼 호실을 만들어 `total_count` = ACTIVE 호실 수로 맞춤 (#168, PR #182) |
+| V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
