@@ -106,7 +106,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 회원가입 | `/signup` | SignupPage | - | `POST /api/auth/register` |
 | 챗봇 (위젯) | 모든 고객 화면 | ChatWidget | 선택 | `POST /api/chat-bots/messages` |
 
-### 관리자 (7개 라우트)
+### 관리자 (8개 라우트)
 
 | 구분 | 경로 | 컴포넌트 | 호출 API |
 |---|---|---|---|
@@ -115,8 +115,9 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 회원 목록 | `/admin/users` | AdminUsersPage | `GET /api/users` |
 | 회원 상세 | `/admin/users/:userId` | AdminUserDetailPage | `GET /api/users/:userId` |
 | 호텔 목록 | `/admin/hotels` | AdminHotelsPage | `GET /api/hotels` |
-| 호텔 상세 | `/admin/hotels/:hotelId` | AdminHotelDetailPage | 호텔·객실·통계 조회, `POST /api/hotels/:id/rooms`(객실 등록) |
-| 객실 상세 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminRoomDetailPage | 객실·가용성 조회, `PUT`(수정), `DELETE`(삭제) |
+| 호텔 상세 | `/admin/hotels/:hotelId` | AdminHotelDetailPage | 호텔·객실·통계 조회, `POST /api/hotels/:id/rooms`(객실 등록) → 사진 있으면 `POST .../rooms/:roomId/images/upload-url` → 저장소 PUT → `PUT .../rooms/:roomId`(사진 붙이기) |
+| 객실 상세 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminRoomDetailPage | 객실·가용성 조회, `PUT`(수정, 새 사진은 업로드 URL → 저장소 PUT), `DELETE`(삭제), 호실 `GET/POST .../rooms/:roomId/units`·`PUT .../units/:id`·`PUT .../units/:id/status` |
+| 호실 배정 | `/admin/room-assignments` | AdminRoomAssignmentsPage | `GET /api/hotels`, `GET /api/hotels/:id/rooms`, `GET /api/hotels/:id/unit-assignments`, `PUT /api/bookings/:id/room-unit` |
 
 ---
 
@@ -273,12 +274,17 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 /admin 접근 -> AdminGuard: 관리자 토큰 없음 -> POST /api/auth/admin/refresh 시도 -> 실패 시 /admin/login
 관리자 로그인 /admin/login -> POST /api/auth/admin/login -> 원래 가려던 화면(from) 또는 대시보드 /admin
 대시보드 -> 회원 목록 /admin/users -> 회원 상세 /admin/users/:userId
-        -> 호텔 목록 /admin/hotels -> 호텔 상세(통계·객실 목록, 객실 등록) -> 객실 상세(가용성 조회, 수정, 삭제)
+        -> 호텔 목록 /admin/hotels -> 호텔 상세(통계·객실 목록, 객실 등록) -> 객실 상세(가용성 조회, 수정, 삭제, 호실 추가·수정·점검)
+        -> 호실 배정 /admin/room-assignments -> 지점·기간 선택 -> 호실×날짜 표 -> 미배정 예약 선택 -> 비어 있는 호실 골라 배정 (변경·해제)
+
+객실 사진 올리기 (LDP-88): 사진 선택(미리보기) -> 저장 -> 업로드 URL 발급 -> 브라우저가 저장소(MinIO·S3)에 직접 PUT -> 객실 수정 images[{objectKey}]
 ```
 - **전제 조건:** 🛡️ 관리자 계정. 고객 토큰과는 별도의 토큰 저장소(`adminAuth`)를 써요.
 - **예외 흐름:**
   - 관리자 API가 401을 받으면 한 번만 재발급을 시도해요. 그래도 실패하면 로그인 화면으로 보내요.
-  - 객실을 삭제하면 사진과 날짜별 재고도 함께 삭제돼요.
+  - 객실을 삭제하면 사진(저장소 파일 포함)과 날짜별 재고도 함께 삭제돼요.
+  - 사진은 JPG·PNG·WEBP, 장당 5MB까지예요. 새 객실은 먼저 등록한 뒤 사진을 올리고, 사진만 실패하면 "객실은 등록됐지만 사진을 올리지 못했습니다" 안내가 나와요.
+  - 예약은 자동으로 호실에 배정되지 않아요. 직원이 호실 배정 화면에서 같은 객실 종류의 비어 있는 호실에 배정해요. 배정된 예약이 있는 호실은 점검 처리할 수 없어요(먼저 다른 호실로 옮기기).
 - 관리자 로그인은 고객 로그인과 달리 **원래 가려던 화면으로 돌아가요.**
 
 ---
