@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-20: 🆕 관리자 대리 예약(5.14)·직원 취소(5.15)·투숙 연장(5.16), 예약 응답에 `linkedReservationId`·`createdByAdminId`·`createdByAdminName`·`cancelledByAdminId`·`cancelReason`·`createdAt` 추가(5.1), 원래 예약 취소 시 연장 예약 함께 취소(5.6), 실패 코드(5.17) — LDP-90 #172
 > - 2026-10-20: 🆕 승인 확인 중(`CONFIRMING`)이면 결제 준비·다른 시도의 승인을 409 `PAYMENT_CONFIRMING`으로 거절(5.8·5.9·5.10), `lastPaymentAttemptStatus`는 최신 시도가 아니어도 확인 중인 시도가 있으면 `CONFIRMING`(5.1) — LDP-85 #167
 > - 2026-10-20: 🆕 객실 이미지 저장소(S3·MinIO) 전환 — 응답 `images[].imageBase64` → `imageUrl`(Presigned URL)·`objectKey`(4.4), 객실 등록은 사진을 받지 않음(4.5), 객실 수정 `images`는 `{ objectKey }[]`·실패 코드(4.8), 삭제 시 저장소 파일도 삭제(4.9), 사진 업로드 URL 발급(4.18) — LDP-88 #170
 > - 2026-10-20: 🆕 호실 관리 API(4.12~4.17 — 호실 목록·추가·수정·점검), 예약 호실 배정(5.11)·배정 현황(5.12), 예약 응답에 `roomUnitId`·`roomNumber` 추가(5.1), 보유 수량 직접 입력 제거 — 보유 수량 = ACTIVE 호실 수(4.4·4.5·4.8), 호실 관리·배정 실패 코드(5.13) — LDP-89 #171
@@ -913,7 +914,7 @@ curl --request GET \
 }
 ```
 
-**예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11 공통)**
+**예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11, 5.14~5.16 공통)**
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
@@ -922,6 +923,12 @@ curl --request GET \
 | `lastPaymentAttemptStatus` | string | 🆕 가장 최근 결제 시도 상태 (아래 표). 결제를 시도한 적 없으면 빈 문자열 `""` |
 | `roomUnitId` | number \| null | 🆕 배정된 호실(4.12). **배정 전 `null`** (LDP-89) |
 | `roomNumber` | string | 🆕 배정된 방 번호. 배정 전 빈 문자열 `""` |
+| `linkedReservationId` | number \| null | 🆕 연장 예약이면 **맨 처음 원래 예약** 번호(5.16). 아니면 `null` (LDP-90) |
+| `createdByAdminId` | number \| null | 🆕 대리 예약·연장 예약을 만든 직원. 손님 본인 예약이면 `null` |
+| `createdByAdminName` | string | 🆕 만든 직원 이름 (예약 당시 이름). 없으면 `""` |
+| `cancelledByAdminId` | number \| null | 🆕 취소한 직원(5.15). 손님 취소·자동 만료·미취소면 `null` |
+| `cancelReason` | string | 🆕 직원 취소 사유. 없으면 `""` |
+| `createdAt` | string | 🆕 예약 생성 일시 (ISO 8601) — 대리 예약 "생성 날짜" 표시용 |
 
 | `lastPaymentAttemptStatus` | 의미 | 결제 버튼 |
 |---|---|---|
@@ -1040,6 +1047,8 @@ curl --request GET \
 
 ### 5.6 `PUT /api/bookings/{reservationId}` — 예약 취소
 인증 필요(User). 요청 바디 없음. 예약을 `CANCELLED`로 바꾼 뒤(조건부 — `PENDING_PAYMENT`·`RESERVED`일 때만) hotel-service에 재고 반환(4.11 `ReleaseRoomAvailability`, 날짜별 예약 수 −1, 판매 중지는 유지) + payment-service에 환불 요청.
+
+> 🆕 **연쇄 취소** (LDP-90): 원래 예약을 취소하면 연결된 연장 예약(5.16)도 함께 취소되고 각각 환불됩니다. 연장 예약만 취소하면 연장 예약만 취소되고 원래 예약은 유지됩니다. 직원 취소(5.15)도 같은 규칙입니다.
 
 > 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다. 재고 반환·환불 요청이 실패해도 취소 자체는 성공으로 응답합니다(로그·알람으로 후속 처리).
 
@@ -1362,6 +1371,101 @@ curl --request GET \
 | `INVALID_DATE_RANGE` | 400 | false | 배정 현황 기간 오류 (5.12) |
 | (ValidationPipe) | 400 | - | 방 번호·층·상태·날짜 형식 (`code` 없이 NestJS 기본 형식) |
 | `HOTEL_SERVICE_UNAVAILABLE`, `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 서버 간 통신 장애 |
+
+---
+
+### 5.14 🆕 `POST /api/bookings/admin` — 관리자 대리 예약 생성
+인증 필요(Admin). 직원이 **회원 명의로** 예약을 만듭니다 (LDP-90). 예약은 회원만 할 수 있습니다(비회원 없음).
+
+- 결제는 **손님이 앱에서** 합니다 — 직원이 만든 예약도 손님의 내 예약(5.3)에 결제 대기로 나타나고, 결제(5.8·5.9)하면 확정됩니다
+- 결제 마감(`paymentDueAt`) = **생성한 날 밤 자정**(한국 시간). 자정까지 30분이 안 남았으면 생성 + 30분
+- 재고·금액 계산은 손님 예약(5.2)과 같고, 만든 직원(`createdByAdminId`, `createdByAdminName`)이 기록됩니다
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `userId` | body | number | Y | 예약할 회원 (없으면 404 `USER_NOT_FOUND`) |
+| `roomId`, `hotelId`, `checkInDate`, `checkOutDate`, `guestCount` | body | | Y | 5.2와 같음 |
+| `poolGuestCount`, `loungeGuestCount` | body | number | N | 5.2와 같음 |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/bookings/admin" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "userId": 7, "roomId": 1, "hotelId": 1, "checkInDate": "2026-11-01", "checkOutDate": "2026-11-03", "guestCount": 2 }'
+```
+
+**응답 (201 Created)**: 5.1 예약 항목 (`status: "PENDING_PAYMENT"`, `createdByAdminId`·`createdByAdminName` 채워짐)
+
+---
+
+### 5.15 🆕 `POST /api/bookings/{reservationId}/admin-cancel` — 직원 취소
+인증 필요(Admin). 결제 대기·예약 확정 예약을 **모두** 취소할 수 있습니다 (LDP-90).
+
+- 손님 취소(5.6)와 같은 경로로 재고 반환, 결제됐으면 **전액 환불**
+- 취소한 직원(`cancelledByAdminId`)·사유(`cancelReason`) 기록
+- 원래 예약이면 연결된 **연장 예약도 같은 사유로 함께 취소**
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `cancelReason` | body | string | Y | 1~255자 자유 입력 (손님 요청, 노쇼, 중복 예약 등). 앞뒤 공백은 지움 |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/bookings/12/admin-cancel" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "cancelReason": "손님 전화 요청" }'
+```
+
+**응답 (200 OK)**: 5.1 예약 항목 (`status: "CANCELLED"`, `cancelledByAdminId`·`cancelReason` 채워짐)
+
+---
+
+### 5.16 🆕 `POST /api/bookings/{reservationId}/extensions` — 투숙 연장 예약 생성
+인증 필요(Admin). 예약 확정(`RESERVED`)된 예약의 **체크아웃부터 새 예약을 이어 붙입니다** (LDP-90).
+
+- 새 예약: 같은 회원·같은 객실 종류·같은 인원, 체크인 = 연장할 예약의 체크아웃, 체크아웃 = 요청 값. 편의시설은 포함하지 않음
+- 결제는 손님이 앱에서, 결제 마감은 대리 예약(5.14)과 같은 규칙. 만든 직원 기록
+- `linkedReservationId` = **맨 처음 원래 예약**. 연장의 연장은 **가장 최근 연장 예약 번호로 요청**하면 그 체크아웃부터 이어 붙이고, 연결은 원래 예약으로 합니다 → 원래 예약을 취소하면 연장분이 모두 함께 취소됨
+- `keepSameRoomUnit`(기본 `true`): 연장할 예약에 배정된 호실이 연장 기간에 비어 있으면 **같은 호실로 배정**, 다른 배정이 있거나 점검 중이면 **미배정**(`roomUnitId: null`)으로 만들고 직원이 배정(5.11)
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `reservationId` | path | number | Y | 연장할 예약 (연장의 연장이면 가장 최근 연장 예약) |
+| `checkOutDate` | body | string | Y | 새 체크아웃 `YYYY-MM-DD` (연장할 예약의 체크아웃보다 뒤) |
+| `keepSameRoomUnit` | body | boolean | N | 같은 호실 배정 시도 (기본 `true`) |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/bookings/12/extensions" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "checkOutDate": "2026-11-05", "keepSameRoomUnit": true }'
+```
+
+**응답 (201 Created)**: 5.1 예약 항목 (새 연장 예약, `linkedReservationId` 채워짐)
+
+---
+
+### 5.17 🆕 관리자 예약 실패 코드 (5.14~5.16)
+
+응답 형식은 5.10과 같습니다.
+
+| `code` | 상태 | `retryable` | 상황 |
+|---|---|---|---|
+| `USER_NOT_FOUND` | 404 | false | 지정한 회원이 없음 (5.14) |
+| `RESERVATION_NOT_FOUND` | 404 | false | 예약이 없음 (5.15, 5.16) |
+| `INVALID_RESERVATION_STATUS` | 409 | false | 이미 취소·만료·실패·완료된 예약 취소 / 예약 확정이 아닌 예약 연장 |
+| `ROOM_NOT_AVAILABLE` | 409 | false | 매진·판매 중지·판매 정보 없는 날짜 포함 (5.14, 5.16) |
+| `FACILITY_NOT_AVAILABLE` | 409 | false | 호텔에 없는 편의시설 선택 (5.14) |
+| `INVALID_EXTENSION_DATES` | 400 | false | 연장 체크아웃이 기존 체크아웃과 같거나 빠름 |
+| `INVALID_BOOKING_DATES` | 400 | false | 체크아웃이 체크인보다 이르거나 같음 (5.14) |
+| `INVALID_CANCEL_REASON` | 400 | false | 취소 사유가 비었거나 255자 초과 |
+| (ValidationPipe) | 400 | - | 필수 값 누락·날짜 형식·사유 길이 (`code` 없이 NestJS 기본 형식) |
+| `USER_SERVICE_UNAVAILABLE`, `HOTEL_SERVICE_UNAVAILABLE`, `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 서버 간 통신 장애 |
+
+> 결제 마감이 지난 결제 대기 예약을 자동으로 `EXPIRED`로 바꾸는 만료 배치는 LDP-92에서 구현합니다. 그 전까지는 마감이 지나면 결제(5.8)만 막힙니다.
 
 ---
 
