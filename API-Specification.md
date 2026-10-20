@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-20: 🆕 승인 확인 중(`CONFIRMING`)이면 결제 준비·다른 시도의 승인을 409 `PAYMENT_CONFIRMING`으로 거절(5.8·5.9·5.10), `lastPaymentAttemptStatus`는 최신 시도가 아니어도 확인 중인 시도가 있으면 `CONFIRMING`(5.1) — LDP-85 #167
 > - 2026-10-20: 🆕 호실 관리 API(4.12~4.17 — 호실 목록·추가·수정·점검), 예약 호실 배정(5.11)·배정 현황(5.12), 예약 응답에 `roomUnitId`·`roomNumber` 추가(5.1), 보유 수량 직접 입력 제거 — 보유 수량 = ACTIVE 호실 수(4.4·4.5·4.8), 호실 관리·배정 실패 코드(5.13) — LDP-89 #171
 > - 2026-10-19: 객실 재고 구조 반영(4.4~4.11 — `totalCount`, 날짜별 `remainingCount`·`isSaleStopped`, 재고 처리 gRPC, LDP-62 #132), 결제 시도 `CONFIRMING` 추가(5.1·5.9, LDP-67 #129), 환불 흐름(5.6), 결제 실패 코드 `ALREADY_PAID`·503 `PAYMENT_SERVICE_UNAVAILABLE`·MOCK 거절 재현(5.9·5.10), 결제 결과 이벤트 페이로드 확정(6.6, LDP-26), 예약 응답의 빈 값 표기를 실제 구현(`""`)에 맞춤 — LDP-70 #138
 > - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
@@ -862,7 +863,7 @@ curl --request GET \
 | `SUCCEEDED` | 승인 완료 (예약 확정은 `status = RESERVED`로 확인) | - |
 | `FAILED` | 승인 실패 | `status`가 `PENDING_PAYMENT`면 열기 |
 
-> 🆕 `CONFIRMING`(LDP-67): DB에는 저장하지 않고 응답을 만들 때 계산합니다 — 시도 상태가 `REQUESTED`이고 승인 요청 시각(`payment_attempts.confirm_requested_at`)이 **10분 이내**면 `CONFIRMING`. 10분이 지나도 결과가 확정되지 않으면 다시 `REQUESTED`로 내려가 재결제를 허용합니다(결과를 PG 조회로 확정하는 대사 배치가 아직 없어서). 그 사이 이중 승인이 나도 결제 서버가 `ALREADY_PAID`로 자동 취소합니다(5.9).
+> 🆕 `CONFIRMING`(LDP-67): 예약의 시도 중 **하나라도** 확인 중이면 최신 시도가 아니어도 `CONFIRMING`으로 내립니다(LDP-85). 이때 결제 준비(5.8)·다른 시도의 승인(5.9)은 서버도 409 `PAYMENT_CONFIRMING`으로 거절합니다. DB에는 저장하지 않고 응답을 만들 때 계산합니다 — 시도 상태가 `REQUESTED`이고 승인 요청 시각(`payment_attempts.confirm_requested_at`)이 **10분 이내**면 `CONFIRMING`. 10분이 지나도 결과가 확정되지 않으면 다시 `REQUESTED`로 내려가 재결제를 허용합니다(결과를 PG 조회로 확정하는 대사 배치가 아직 없어서). 그 사이 이중 승인이 나도 결제 서버가 `ALREADY_PAID`로 자동 취소합니다(5.9).
 
 | 예약 `status` | 의미 | 재고 |
 |---|---|---|
@@ -1078,6 +1079,7 @@ curl --request POST \
 | 409 | `INVALID_RESERVATION_STATUS` | 예약이 `PENDING_PAYMENT`가 아님 (이미 결제·취소·만료 등) |
 | 409 | `PAYMENT_DUE_EXPIRED` | `paymentDueAt`이 지남 |
 | 409 | `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | 이 예약의 결제 시도가 이미 5회 |
+| 409 | 🆕 `PAYMENT_CONFIRMING` | 이전 시도가 승인 확인 중(5.1 `CONFIRMING`) — 결과가 나오거나 10분이 지나면 다시 가능 (`retryable: true`, LDP-85) |
 
 ---
 
@@ -1156,6 +1158,7 @@ curl --request POST \
 | 409 | `AMOUNT_MISMATCH` | 금액이 5.8 응답과 다름 → 시도 `FAILED`, 예약 `PAYMENT_FAILED` (`retryable: false`) |
 | 409 | `INVALID_RESERVATION_STATUS` | 예약이 `PENDING_PAYMENT`가 아님 |
 | 409 | `PAYMENT_DUE_EXPIRED` | `paymentDueAt`이 지남 |
+| 409 | 🆕 `PAYMENT_CONFIRMING` | **다른** 시도가 승인 확인 중 — 승인 요청을 보내지 않음(이중 승인 방지). 같은 `orderId` 재호출은 허용 (LDP-85) |
 | 🆕 503 | `PAYMENT_SERVICE_UNAVAILABLE` | 예약 서버 연결 실패 등 서버 간 통신 장애 (`retryable: true`) — 잠시 후 같은 요청을 다시 보내면 됨(같은 `orderId`는 결제 1건만 생성) |
 
 > 5.8(결제 준비)도 서버 간 통신 장애 시 같은 503 `PAYMENT_SERVICE_UNAVAILABLE`을 돌려줍니다.
@@ -1185,6 +1188,7 @@ curl --request POST \
 | `INVALID_RESERVATION_STATUS` | 409 | false | 5.8, 5.9 |
 | `PAYMENT_DUE_EXPIRED` | 409 | false | 5.8, 5.9 |
 | `MAX_PAYMENT_ATTEMPTS_EXCEEDED` | 409 | false | 5.8 (5.9에서는 200 + `result: FAILED`) |
+| 🆕 `PAYMENT_CONFIRMING` | 409 | true | 5.8, 5.9 — 이전 결제 승인 확인 중 (LDP-85) |
 | `PAYMENT_ATTEMPT_NOT_FOUND` | 404 | true | 5.9 |
 | `AMOUNT_MISMATCH` | 409 | false | 5.9 |
 | `PAYMENT_SERVICE_UNAVAILABLE` | 503 | true | 5.8, 5.9 |
