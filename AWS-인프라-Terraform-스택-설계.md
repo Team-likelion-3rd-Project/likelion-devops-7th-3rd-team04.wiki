@@ -33,9 +33,10 @@ infra/terraform/
 └── live/
     ├── bootstrap/                 🔒 state 버킷 (환경 공용이라 번호 없음)
     └── prod/
-        ├── backend.hcl            # 공통 backend 설정
+        ├── root.hcl               # Terragrunt 공통 설정 (backend · provider 생성, state key 계산)
         ├── 10-global/             🔒
         ├── 11-registry/           🔒
+        ├── 12-secrets/            🔒 외부에서 발급한 비밀값 (값 등록 때만 직접 apply)
         ├── 20-network/            🔁 ── 여기부터 매일 재생성
         ├── 21-observability-base/ 🔁
         ├── 30-security/           🔁
@@ -73,26 +74,30 @@ state key 에는 **번호를 넣지 않습니다.** 디렉터리 번호가 바�
 | `live/prod/20-network` | `prod/network/terraform.tfstate` |
 | `live/prod/<번호>-<스택>` | `prod/<스택>/terraform.tfstate` |
 
-```hcl
-# live/prod/backend.hcl
-bucket       = "team04-hotel-tfstate"
-region       = "us-east-1"
-encrypt      = true
-use_lockfile = true   # S3 네이티브 락. DynamoDB 락 테이블은 쓰지 않음
-```
+스택마다 `backend.tf` · `providers.tf` 를 두지 않고, Terragrunt `root.hcl` 이 디렉터리 이름에서 번호를 뗀 값(`20-network` → `network`)으로 state key · `Stack` 태그를 정해 생성합니다.
 
 ```hcl
-# live/prod/20-network/backend.tf
-terraform {
-  backend "s3" {
-    key = "prod/network/terraform.tfstate"
+# live/prod/root.hcl (요약)
+locals {
+  stack = regex("^\\d+-(.+)$", basename(get_terragrunt_dir()))[0]
+}
+
+remote_state {
+  backend = "s3"
+  config = {
+    bucket       = "team04-hotel-tfstate"
+    key          = "prod/${local.stack}/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true   # S3 네이티브 락. DynamoDB 락 테이블은 쓰지 않음
   }
 }
 ```
 
 ```bash
-cd infra/terraform/live/prod/20-network
-terraform init -backend-config=../backend.hcl
+cd infra/terraform/live/prod
+terragrunt run --all plan      # 전체 (의존 순서대로)
+cd 20-network && terragrunt plan   # 스택 하나
 ```
 
 ---
@@ -105,12 +110,13 @@ terraform init -backend-config=../backend.hcl
 |---|---|---|
 | `bootstrap` | 🔒 | Terraform state S3 버킷 (버저닝, 암호화, HTTPS 강제) |
 | `10-global` | 🔒 | Route53 Hosted Zone·ACM 인증서 (도메인 구매 후 활성화), 자체 IRSA (OIDC 발급자 S3 + IAM OIDC Provider), 장기 로그 S3 (Object Lock) |
-| `11-registry` | 🔒 | ECR 리포지토리 (backend 서비스별), 이미지 태그용 Parameter Store |
+| `11-registry` | 🔒 | ECR 리포지토리 (backend 서비스 8개 + main · payment migrations), 결제 서버용 이미지 태그 Parameter Store |
+| `12-secrets` | 🔒 | 외부에서 발급한 비밀값 Secret (Runner Tailscale OAuth · GitLab 토큰, 이후 토스 · GitHub App 키). 값은 ephemeral 변수 + write-only |
 | `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment), 서브넷, IGW, NAT, 게이트웨이 엔드포인트 (S3·DynamoDB), Route53 Resolver DNS Firewall (결제 VPC), VPC Flow Logs (결제 VPC) |
 | `21-observability-base` | 🔁 | Amazon Managed Prometheus workspace, SNS → Slack, CloudWatch Log Group, X-Ray |
 | `30-security` | 🔁 | 스택 사이에서 참조되는 Security Group 과 SG 규칙 전체 |
-| `40-cicd` | 🔁 | GitLab Runner EC2 (Deployment VPC), Runner IAM |
-| `41-main-data` | 🔁 | Main RDS MariaDB (Multi-AZ), Valkey (Primary / Replica), Secrets Manager |
+| `40-cicd` | 🔁 | GitLab Runner ASG 1대 (Deployment VPC, Graviton), Runner IAM (ECR push `team04-hotel/*` · Runner Secret 조회), Ansible 부트스트랩 버킷 |
+| `41-main-data` | 🔁 | Main RDS MariaDB (기본 Single-AZ, `db_multi_az` 로 Multi-AZ), Valkey (기본 노드 1개, `valkey_num_nodes` 2 이상이면 Replica · 자동 장애 조치), Secrets Manager (접속 정보 · 앱 서명 키), DynamoDB 채팅 테이블 |
 | `42-payment-data` | 🔁 | 결제 RDS MariaDB (Multi-AZ), Secrets Manager |
 | `43-messaging` | 🔁 | SQS FIFO + DLQ (메인 ↔ 결제 결제결과 큐) |
 | `44-payment-endpoints` | 🔁 | 결제 VPC 인터페이스 엔드포인트 8종 (SQS, SSM, ssmmessages, Logs, APS, X-Ray, ECR api, ECR dkr) |
@@ -129,7 +135,7 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 | 대상 | 관리 도구 |
 |---|---|
 | kubeadm init / join 세부 설정, containerd, Calico | Ansible (`infra/ansible`) |
-| kube-prometheus-stack, ESO, Fluent Bit, 서비스 매니페스트 | ArgoCD (GitOps) |
+| Traefik, ESO, pod-identity-webhook, backend 등 클러스터 서비스 | GitOps pull 배포 agent (gitops 레포 `envs/prod`, ArgoCD 도입 전) |
 
 ---
 
@@ -141,18 +147,19 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 |---|---|---|
 | `bootstrap` | 없음 (로컬 state 유지) | 버킷 이름 |
 | `10-global` | 없음 | `zone_id`·인증서 ARN (us-east-1 하나로 CloudFront·ALB·API GW 공용, 도메인 구매 전 null), OIDC issuer URL, OIDC provider ARN, 로그 버킷 이름·ARN |
-| `11-registry` | 없음 | ECR URL, 이미지 태그 파라미터 이름 |
+| `11-registry` | 없음 | ECR URL, 이미지 태그 파라미터 이름 (계정 ID 가 든 ARN 은 output 하지 않음) |
+| `12-secrets` | 없음 | Secret 이름 |
 | `20-network` | global → 로그 버킷 ARN (Flow Logs) | VPC ID·CIDR, 계층별 서브넷 ID (public / worker / cp / lb / app / db / runner), 라우트 테이블 ID |
 | `21-observability-base` | 없음 | AMP endpoint·ARN, SNS 토픽 ARN, Log Group 이름 |
 | `30-security` | network → VPC ID, CIDR | SG ID 전부 (ALB, 워커, CP, 내부 NLB, Main DB, Valkey, PrivateLink ENI, 결제 NLB, 결제 앱, 결제 DB, Lambda, Runner, VPCE) |
-| `40-cicd` | network → Deployment VPC 서브넷<br>security → Runner SG<br>registry → ECR URL, 태그 파라미터 | Runner Role ARN |
-| `41-main-data` | network → Main DB 서브넷<br>security → Main DB SG, Valkey SG | RDS·Valkey endpoint, Secret ARN |
+| `40-cicd` | network → Deployment runner 서브넷<br>security → Runner SG<br>(12-secrets Secret · 11-registry 저장소는 이름 규칙으로 IAM ARN 생성 — 의존 없음) | Runner Role 이름, ASG 이름 |
+| `41-main-data` | network → Main DB 서브넷<br>security → Main DB SG, Valkey SG | RDS·Valkey endpoint, Secret 이름 (main_db · main_valkey · backend_app), DynamoDB 테이블 이름 |
 | `42-payment-data` | network → Payment DB 서브넷<br>security → 결제 DB SG | RDS endpoint, Secret ARN |
 | `43-messaging` | 없음 (SQS 는 리전 리소스) | 큐 ARN·URL |
 | `44-payment-endpoints` | network → Payment App 서브넷<br>security → VPCE SG | 엔드포인트 ID |
 | `50-payment-webhook` | global → 인증서, zone (`pay-webhook` 도메인, null 이면 기본 주소 사용)<br>network → Payment App 서브넷<br>security → Lambda SG | 웹훅 큐 ARN·URL, API GW ID, Lambda 이름 |
 | `60-payment-app` | network → App / LB 서브넷<br>security → 결제 앱 SG, 결제 NLB SG<br>payment-data → DB endpoint, Secret ARN<br>messaging → FIFO ARN (결제결과 발행)<br>payment-webhook → 웹훅 큐 ARN (polling)<br>registry → ECR URL, 태그 파라미터<br>observability-base → AMP remote write endpoint<br>global → 로그 버킷 ARN (Fluent Bit 쓰기 권한) | **VPC endpoint service name**, ASG 이름, NLB ARN |
-| `70-main-cluster-kubeadm` | global → OIDC issuer (자체 IRSA), 로그 버킷 ARN (Fluent Bit 쓰기 권한)<br>network → Worker / CP 서브넷<br>security → 워커 SG, CP SG, 내부 NLB SG, PrivateLink ENI SG<br>main-data → Secret ARN (ESO 용 IAM)<br>messaging → FIFO ARN (inbox 소비)<br>payment-app → endpoint service name<br>registry → ECR URL (pull 권한)<br>observability-base → AMP ARN (Grafana SigV4 조회) | 워커 ASG 이름, 워커 SG / Role ARN, PrivateLink 엔드포인트 DNS |
+| `70-main-cluster-kubeadm` | global → OIDC issuer (자체 IRSA), 로그 버킷 ARN (Fluent Bit 쓰기 권한)<br>network → Worker / CP 서브넷<br>security → 워커 SG, CP SG, 내부 NLB SG, PrivateLink ENI SG<br>main-data → Secret 이름 (ESO 용 IAM)<br>messaging → FIFO ARN (inbox 소비)<br>payment-app → endpoint service name<br>(ECR pull 은 워커 Role 이 `team04-hotel/*` 패턴으로 — registry 의존 없음)<br>observability-base → AMP ARN (Grafana SigV4 조회) | 워커 ASG 이름, 워커 SG / Role ARN, PrivateLink 엔드포인트 DNS |
 | `80-main-edge` | global → 인증서, zone (`api.` 도메인, null 이면 HTTP 만), 로그 버킷 이름 (ALB 액세스 로그)<br>network → Public 서브넷<br>security → ALB SG<br>main-cluster → 워커 ASG 이름 | ALB ARN·DNS |
 | `81-frontend` | global → zone, us-east-1 인증서 (null 이면 CloudFront 기본 주소 사용) | CloudFront 배포 ID, S3 버킷 이름 |
 | `82-gcp-llm` | global → OIDC issuer URL (WIF 신뢰) | Cloud Run URL, WIF provider 이름 (k8s 매니페스트에서 사용) |
@@ -183,7 +190,7 @@ flowchart LR
   network --> sec & pend
   sec --> cicd & mdata & pdata & pend & hook & papp & cluster & edge
   pend -. 사설 DNS .-> hook & papp
-  registry --> cicd & papp & cluster
+  registry --> papp
   pdata --> papp
   msg --> papp & cluster
   hook --> papp
@@ -193,7 +200,7 @@ flowchart LR
   cluster --> edge
 ```
 
-> `90-observability-alarms` 는 거의 모든 스택을 참조하므로 그래프에서 뺐습니다. `network` 를 직접 참조하는 화살표도 `security` 를 거치는 것으로 단순화했습니다.
+> `90-observability-alarms` 는 거의 모든 스택을 참조하므로 그래프에서 뺐습니다. `12-secrets` 는 다른 스택이 이름 규칙으로만 참조해 그래프에서 뺐습니다. `network` 를 직접 참조하는 화살표도 `security` 를 거치는 것으로 단순화했습니다.
 
 ### 주요 의존 흐름
 
@@ -206,9 +213,10 @@ flowchart LR
 
 ### 스택 간 값 전달
 
-- 순수 Terraform 단계에서는 `terraform_remote_state` 로 상위 스택의 output 을 읽습니다.
+- Terragrunt `dependency` 블록으로 상위 스택의 output 을 읽어 변수로 넘깁니다 (`terraform_remote_state` 는 쓰지 않습니다).
 - 하위 스택이 상위 스택의 내부 구조를 알지 않도록 **꼭 필요한 값만 output 으로 공개** 합니다.
-- 하위 스택을 plan 하려면 상위 스택이 먼저 apply 되어 있어야 합니다.
+- 계정 ID 가 든 ARN 은 output 하지 않고 이름만 공개합니다. 받는 쪽이 `data.aws_caller_identity` 로 ARN 을 만듭니다 (로그에 계정 ID 가 찍히지 않게).
+- 🔁 스택을 참조할 때는 `mock_outputs` 를 둡니다. 인프라가 내려가 있어도 plan · validate · destroy 를 돌릴 수 있습니다. 🔒 스택은 항상 떠 있어 mock 없이 실제 output 을 읽습니다.
 
 ---
 
@@ -216,7 +224,7 @@ flowchart LR
 
 ```
 bootstrap                                  🔒 최초 1회
-10-global   11-registry                    🔒 최초 1회, 이후 변경 시에만
+10-global   11-registry   12-secrets       🔒 최초 1회, 이후 변경 시에만 (12-secrets 는 값 등록 때만 직접 apply)
 ─────────────────────── 매일 재생성 ───────────────────────
 20-network   21-observability-base
 30-security
@@ -228,12 +236,14 @@ bootstrap                                  🔒 최초 1회
 90-observability-alarms
 ```
 
-- **매일 apply:** `20` → `90` (번호 오름차순, 같은 앞자리는 병렬 가능)
-- **매일 destroy:** `90` → `20` (번호 내림차순)
-- `bootstrap`, `10-global`, `11-registry` 는 destroy 하지 않습니다.
+- **매일 apply:** `terragrunt run --all apply` — `dependency` 를 따라 순서가 정해지고, 의존이 없는 스택은 병렬로 돕니다 (대체로 `20` → `90`)
+- **매일 destroy:** `terragrunt run --all destroy` — 역순 (🔒 스택은 `exclude` 로 빠짐)
+- `bootstrap`, `10-global`, `11-registry`, `12-secrets` 는 destroy 하지 않습니다.
   - Hosted Zone 을 다시 만들면 NS 가 바뀌어 도메인 위임을 다시 해야 합니다.
   - Object Lock 이 걸린 로그 버킷은 잠긴 객체가 남아 있으면 삭제할 수 없습니다.
   - ECR 을 지우면 이미지가 매일 사라집니다.
+  - 외부 비밀값은 사람이 다시 발급 · 등록해야 합니다.
+- `12-secrets` 는 `run --all` 의 plan · apply · destroy 에서 모두 빠집니다 (값이 있어야 plan 할 수 있음).
 
 ---
 
@@ -245,7 +255,7 @@ bootstrap                                  🔒 최초 1회
 |---|---|
 | 워커 SG → Main DB SG 처럼 스택을 넘나드는 SG 참조 | SG 와 SG 규칙은 **`30-security` 에서만** 만든다 ([보안 그룹 계층 설계](보안-그룹-계층-설계)) |
 | 앱은 AMP endpoint 가 필요하고, 알람은 앱 리소스 이름이 필요함 | 수집 인프라(`21-observability-base`)는 앞, 알람(`90-observability-alarms`)은 맨 뒤 |
-| Runner 는 결제 ASG 에 Run Command / Instance Refresh 권한이 필요함 | IAM 은 ARN 대신 **태그 조건** (`aws:ResourceTag/Service = payment`) |
+| 결제 서버(`60`)를 새 이미지로 바꾸려면 Runner(`40`)가 결제 리소스를 알아야 할 것처럼 보임 | Runner 에 결제 쪽 권한을 주지 않는다. 결제 서버가 Parameter Store 태그(`11-registry`)를 보고 스스로 갱신(pull agent)하고, 태그는 gitops merge 후 GitHub Actions(OIDC)만 쓴다 |
 | 인터페이스 엔드포인트는 SG 가 필요한데 SG 는 `30-security` 에서만 만들고, `20-network` 는 `30` 을 참조할 수 없음 | 엔드포인트를 **`44-payment-endpoints`** 로 분리 (SG 가 필요 없는 DNS Firewall 은 `20-network` 에 둠) |
 | SQS 큐 정책, ASG ↔ Target Group 연결 | 두 리소스를 잇는 리소스(정책, attachment, association)는 **사용하는 쪽 스택** 에 둔다 |
 
@@ -258,6 +268,16 @@ bootstrap                                  🔒 최초 1회
 | 재생성 계층의 S3 (프론트 버킷 등) | `force_destroy = true` | 객체가 남아 있으면 destroy 실패 |
 | NAT Gateway | VPC 당 1개로 줄이는 토글 변수 | 개발 기간 비용 절감 |
 | 🔒 상시 유지 리소스 | `prevent_destroy = true` | 실수로 지우는 것 방지 |
+
+### 비밀값
+
+비밀값은 state 에 남기지 않습니다.
+
+| 종류 | 방식 |
+|---|---|
+| 매일 새로 만드는 값 (DB 비밀번호 · Valkey 토큰 · JWT 키) | `ephemeral "aws_secretsmanager_random_password"` → write-only(`*_wo`). 값을 쓰는 리소스와 Secret 을 같은 스택에 둔다 (`41-main-data`) |
+| 외부에서 발급한 값 (Tailscale · GitLab · 토스 · GitHub App) | 🔒 `12-secrets`. ephemeral 변수(TF_VAR) → `secret_string_wo` + version 변수 |
+| 공통 | 고정 이름 Secret (`team04-hotel/prod/<이름>`), 리소스 정책으로 읽는 Role · apply 주체만 허용 |
 
 ### 공통 컨벤션
 
@@ -324,10 +344,11 @@ bootstrap                                  🔒 최초 1회
 ## 8. 구현 순서
 
 1. `bootstrap` apply (로컬 state 유지, 분실 시 `terraform import` 로 복구)
-2. `live/prod/backend.hcl` 추가
+2. `live/prod/backend.hcl` 추가 (이후 Terragrunt `root.hcl` 로 대체)
 3. `10-global` (도메인 없이), `11-registry`
 4. `modules/vpc` + `20-network` (EKS 서브넷 태그 변수, CP 토글, NAT 개수 토글 포함)
 5. `30-security`
 6. **수직 경로 하나 완성:** `70-main-cluster-kubeadm` (최소 구성) → `80-main-edge` 까지 연결해 ALB → 워커 NodePort 요청 확인
 7. 매일 재생성 시작 (apply / destroy 소요 시간, 실패 사례 기록)
-8. `41-main-data` → `43-messaging` → `42-payment-data` → `44-payment-endpoints` → `50-payment-webhook` → `60-payment-app` → `40-cicd` → `21` / `90` observability 순으로 확장
+8. `41-main-data` → `43-messaging` → `42-payment-data` → `44-payment-endpoints` → `50-payment-webhook` → `60-payment-app` → `40-cicd` (`12-secrets` 포함) → `21` / `90` observability 순으로 확장
+
