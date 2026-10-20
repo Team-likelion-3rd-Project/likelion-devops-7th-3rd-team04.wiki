@@ -23,6 +23,7 @@
 | --- | --- |
 | GitHub Actions → GitLab (미러 push) | Tailscale 임시 노드 (`tag:ci`) |
 | Runner → GitLab, 노드 → Registry | Tailscale Users를 통해 같은 Overlay 네트워크에 속하므로 직접 경로 |
+| AWS Runner → GitLab | Tailscale ephemeral 노드 (`tag:ci-runner`, GitLab 443 만) |
 | 개발자 → kubectl, DB 관리 | Tailscale |
 | 파드 → DB VM, 노드 간 통신 | Tailnet (kubelet `node-ip`를 Tailnet IP로 고정) |
 | chat-bot-service → GCP llm-service | 인터넷 (HTTPS, WIF 인증) |
@@ -51,8 +52,9 @@
 | 메인 · Deployment → AWS 서비스 | NAT GW, S3(공통) · DynamoDB(메인)는 게이트웨이 엔드포인트 |
 | chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
 | 온프레미스 GitLab → Runner | Tailscale (Runner가 NAT 경유로 Job polling) |
-| Runner → ECR | crane copy (GitLab Registry → ECR) |
+| Runner → ECR | AWS Runner 에서 kaniko 로 직접 빌드 → ECR push (arm64, Runner Role · ecr-login)
 | 메인 클러스터 배포 | ArgoCD가 GitHub gitops 브랜치 (`aws-prod` 태그) pull |
+| 메인 워커 → ECR | kubelet ecr-credential-provider (워커 Role, team04-hotel/* pull 만, imagePullSecret 없음) |
 | 결제 서버 배포 | Runner → Parameter Store 태그 기록 → SSM Run Command (Flyway) → ASG Instance Refresh |
 | 지표 · 추적 · 로그 | ADOT Collector → CloudWatch · Managed Prometheus · X-Ray (결제는 엔드포인트, 나머지는 NAT 경유) |
 
@@ -100,7 +102,7 @@
 | 컨트롤 플레인 | Main · Private CP Subnet (AZ a · b · c) | `t4g.medium` | 3 | kube-apiserver, etcd (스택형) |
 | 워커 노드 | Main · Private Worker Subnet (AZ a · b) | `t4g.large` (Graviton) | 2 (ASG) | 메인 서비스 6개 파드, ArgoCD, ESO |
 | payment-service | Payment · Private App Subnet (AZ a · b) | `t3.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
-| GitLab Runner | Deployment · Private Runner Subnet (AZ a) | `t3.medium` | 1 | CI/CD Job 실행 (Tailscale 등록) |
+| GitLab Runner | Deployment · Private Runner Subnet (AZ a) | `t4g.medium (Graviton, ASG 1대)` | 1 | CI/CD Job 실행 (Tailscale 등록) |
 | Lambda | Webhook (VPC 밖) | 서버리스 | - | 토스 웹훅 수신 후 SQS 적재, 즉시 200 응답 |
 
 - 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다.
