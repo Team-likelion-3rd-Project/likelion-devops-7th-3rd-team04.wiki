@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-21: 🆕 결제 마감 규칙 적용(회원 당일 체크인 +30분 / 이후 체크인 = 체크인 전날 자정 / 직원 예약 = 만든 날 자정 / 최소 30분, 5.1·5.2), 결제 대기 자동 만료 배치 구현(마감 지나면 `EXPIRED` + 재고 반환, 결제 확인 중이면 보류), 만료·취소 후 승인되면 자동 환불 — LDP-92 #174
 > - 2026-10-21: 🆕 회원가입·탈퇴 중간 실패 처리 — 가입 503 `SIGNUP_FAILED`(프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 로그인 필요)(2.1), 탈퇴 순서 변경·503 `WITHDRAW_INCOMPLETE`(재요청으로 마무리)(3.4) — LDP-96 #178
 > - 2026-10-21: 🆕 회원 탈퇴 — 이용 예정 예약이 있으면 409 `HAS_UPCOMING_RESERVATIONS`, 예약 확인 불가 시 503, 성공 응답 예시를 실제 구현에 맞춤(3.4) — LDP-95 #177
 > - 2026-10-20: 🆕 관리자 대리 예약(5.14)·직원 취소(5.15)·투숙 연장(5.16), 예약 응답에 `linkedReservationId`·`createdByAdminId`·`createdByAdminName`·`cancelledByAdminId`·`cancelReason`·`createdAt` 추가(5.1), 원래 예약 취소 시 연장 예약 함께 취소(5.6), 실패 코드(5.17) — LDP-90 #172
@@ -954,7 +955,7 @@ curl --request GET \
 | 필드 | 타입 | 설명 |
 |---|---|---|
 | `status` | string | 예약 상태 (아래 표) |
-| `paymentDueAt` | string | 🆕 결제 마감 시각(예약 생성 + 30분, ISO 8601). 이 시각이 지나면 결제할 수 없고 만료 배치가 `EXPIRED`로 바꿈(만료 배치는 구현 예정). 값이 없으면 빈 문자열 `""` |
+| `paymentDueAt` | string | 🆕 결제 마감 시각(ISO 8601). 🆕 규칙(LDP-92): 회원·**오늘 체크인** = 생성 + 30분 / 회원·**내일 이후 체크인** = 체크인 전날 밤 자정(한국 시간) / **직원이 만든 예약**(5.14·5.16) = 만든 날 밤 자정 / 어느 경우든 최소 30분. 이 시각이 지나면 결제할 수 없고, 만료 배치(1분 간격)가 `EXPIRED`로 바꾸고 재고를 돌려놓음. 값이 없으면 빈 문자열 `""` |
 | `lastPaymentAttemptStatus` | string | 🆕 가장 최근 결제 시도 상태 (아래 표). 결제를 시도한 적 없으면 빈 문자열 `""` |
 | `roomUnitId` | number \| null | 🆕 배정된 호실(4.12). **배정 전 `null`** (LDP-89) |
 | `roomNumber` | string | 🆕 배정된 방 번호. 배정 전 빈 문자열 `""` |
@@ -979,7 +980,7 @@ curl --request GET \
 | `PENDING_PAYMENT` | 결제 대기. 결제에 실패해도 `paymentDueAt` 전까지 재시도 가능 | 잡힘 (예약 수 +1) |
 | `RESERVED` | 결제 승인, 예약 확정 | 잡힘 (예약 수 +1) |
 | 🆕 `PAYMENT_FAILED` | 재시도 불가 실패 (금액 위변조, 최대 시도 5회 초과) | 반환 (예약 수 −1) |
-| 🆕 `EXPIRED` | 30분 안에 결제가 끝나지 않음 | 반환 (예약 수 −1) |
+| 🆕 `EXPIRED` | 결제 마감(`paymentDueAt`)까지 결제가 끝나지 않음 — 만료 배치가 1분 간격으로 처리. 마감 순간 결제 확인 중(`CONFIRMING`)이면 결과를 기다렸다가 처리, 만료 뒤 승인이 도착하면 자동 환불 (LDP-92) | 반환 (예약 수 −1) |
 | `CANCELLED` | 사용자 취소. 환불은 결제 쪽에서 진행 | 반환 (예약 수 −1) |
 | `COMPLETED` | 체크아웃 완료 | - |
 
@@ -1500,7 +1501,7 @@ curl --request POST \
 | (ValidationPipe) | 400 | - | 필수 값 누락·날짜 형식·사유 길이 (`code` 없이 NestJS 기본 형식) |
 | `USER_SERVICE_UNAVAILABLE`, `HOTEL_SERVICE_UNAVAILABLE`, `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 서버 간 통신 장애 |
 
-> 결제 마감이 지난 결제 대기 예약을 자동으로 `EXPIRED`로 바꾸는 만료 배치는 LDP-92에서 구현합니다. 그 전까지는 마감이 지나면 결제(5.8)만 막힙니다.
+> 결제 마감이 지난 결제 대기 예약은 만료 배치가 자동으로 `EXPIRED`로 바꾸고 재고를 돌려놓습니다 (LDP-92, 5.1).
 
 ---
 
@@ -1812,7 +1813,7 @@ curl --request GET \
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
 - 🆕 대사 배치 — `UNKNOWN` 결제를 토스 조회로 확정, `REFUND_FAILED` 자동 재시도 (구현 후 5.9·6장 문구 갱신)
-- 🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환
+- ~~🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환~~ → LDP-92에서 구현 (1분 간격, 결제 확인 중 보류, 만료 후 승인 시 자동 환불)
 - 🆕 관리자 판매 중지 REST API 공개 여부 (현재 gRPC `SetRoomAvailability`만 있음, 4.11)
 - 🆕 관리자 대시보드 점유율 분모: 객실 수 대신 보유 수량(`totalCount`) 합계 사용 (5.4)
 - ~~🆕 4.8 보유 수량 축소 거절이 404로 나가는 것 → 409로 바꿀지~~ → LDP-89에서 보유 수량 직접 입력이 없어져 해당 없음 (축소는 점검 API의 409 `ROOM_UNIT_OVERBOOKING`)
