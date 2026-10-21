@@ -25,7 +25,7 @@
 | Runner → GitLab, 노드 → Registry | Tailscale Users를 통해 같은 Overlay 네트워크에 속하므로 직접 경로 |
 | AWS Runner → GitLab | Tailscale ephemeral 노드 (`tag:ci-runner`, GitLab 443 만) |
 | 개발자 → kubectl, DB 관리 | Tailscale |
-| 파드 → DB VM, 노드 간 통신 | Tailnet (kubelet `node-ip`를 Tailnet IP로 고정) |
+| 파드 → DB VM, 노드 간 통신 | Tailnet (kubelet `node-ip`를 Tailnet IP로 고정) |
 | chat-bot-service → GCP llm-service | 인터넷 (HTTPS, WIF 인증) |
 | 결제 → 토스 API | 인터넷 (HTTPS) |
 
@@ -47,7 +47,7 @@
 | 메인 → 결제 (승인 · 환불 요청) | PrivateLink 인터페이스 엔드포인트 (사설 DNS) → NLB (Endpoint Service) → payment-service |
 | 결제 → 메인 (결제 결과 이벤트) | SQS FIFO (그룹 = 예약 ID) → 메인 워커가 소비 |
 | 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
-| 결제 → 토스 API | NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
+| 결제 → 토스 API | Network Firewall (TLS SNI `api.tosspayments.com`만 허용) → NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
 | 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유), S3는 게이트웨이 엔드포인트 |
 | 메인 · Deployment → AWS 서비스 | NAT GW, S3(공통) · DynamoDB(메인)는 게이트웨이 엔드포인트 |
 | chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
@@ -65,12 +65,18 @@
 - 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
 - DNS Firewall은 인터페이스 엔드포인트 · RDS의 private DNS 질의도 걸러내므로 `*.amazonaws.com`, `*.ec2.internal`을 함께 허용합니다. NAT로 나가는 외부 도메인은 `api.tosspayments.com`뿐입니다.
 - 결제 VPC의 VPC Flow Logs는 로그 버킷 `vpc-flow-logs/`에 저장합니다.
+- 결제 VPC의 외부행 트래픽(egress)은 결제 VPC 안 Network Firewall(분산형)을 거쳐 NAT로 나갑니다. SG는 포트(443)만 제한하므로, IP 직접 접속 · 허용 목록 밖 도메인 · 평문 HTTP는 Network Firewall이 TLS SNI 허용 목록으로 차단합니다.
+  - 경로: app · lb → Network Firewall 엔드포인트(firewall 서브넷) → NAT → IGW. NAT에서 돌아오는 응답도 같은 엔드포인트를 거칩니다(대칭 경로).
+  - VPC 엔드포인트 · S3 게이트웨이 · 결제 DB는 VPC 내부 경로라 Network Firewall을 거치지 않습니다.
+  - 로그: alert → CloudWatch Logs, flow → 로그 버킷 `network-firewall/`
+  - 한계: SNI는 클라이언트가 보내는 값이라, 허용 도메인 이름을 SNI에 넣고 다른 IP로 접속하면 통과합니다(TLS inspection 미도입).
+  - 메인 · Deployment VPC egress는 검사하지 않습니다. 검사 대상 VPC가 늘거나 결제 ↔ 메인 양방향 연결이 필요해지면 Transit Gateway + Inspection VPC를 검토합니다.
 - 가용 영역 배치 · 주소 대역
 
 | VPC | CIDR | AZ | 구성 |
 | --- | --- | --- | --- |
 | Main | 10.10.0.0/16 | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
-| Payment | 10.20.0.0/16 | a · b | payment-service ASG, NAT, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
+| Payment | 10.20.0.0/16 | a · b | payment-service ASG, NAT, Network Firewall 엔드포인트, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
 | Deployment | 10.30.0.0/16 | a | GitLab Runner, NAT (단일 AZ) |
 
 | VPC | 서브넷 | AZ | CIDR | 라우팅 |
@@ -80,15 +86,16 @@
 | Main | db | a · b | 10.10.8.0/24 · 10.10.9.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
 | Main | worker | a · b | 10.10.32.0/19 · 10.10.64.0/19 | NAT |
 | Payment | public | a · b | 10.20.0.0/24 · 10.20.1.0/24 | IGW |
-| Payment | lb | a · b | 10.20.4.0/24 · 10.20.5.0/24 | NAT |
-| Payment | app | a · b | 10.20.8.0/24 · 10.20.9.0/24 | NAT |
+| Payment | firewall | a · b | 10.20.2.0/28 · 10.20.2.16/28 | NAT (Network Firewall 엔드포인트 전용) |
+| Payment | lb | a · b | 10.20.4.0/24 · 10.20.5.0/24 | Network Firewall → NAT |
+| Payment | app | a · b | 10.20.8.0/24 · 10.20.9.0/24 | Network Firewall → NAT |
 | Payment | db | a · b | 10.20.12.0/24 · 10.20.13.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
 | Deployment | public | a | 10.30.0.0/24 | IGW |
 | Deployment | runner | a | 10.30.4.0/24 | NAT |
 
 - VPC CIDR은 서로, 그리고 Pod(10.0.0.0/16) · Service(10.96.0.0/12) · Tailscale(100.64.0.0/10) · 온프레미스(192.168.0.0/16) 대역과 겹치지 않게 잡았습니다.
 - worker 서브넷은 EKS 전환 시 VPC CNI가 파드에 VPC IP를 직접 할당하는 것을 대비해 /19로 크게 잡았습니다.
-- 개발 기간에는 비용 절감을 위해 NAT를 VPC당 1개(AZ a)만 둡니다. 운영 시연 시 Main · Payment는 AZ별 NAT(a · b)로 전환합니다. (`20-network`의 `single_nat_gateway` 변수)
+- 개발 기간에는 비용 절감을 위해 NAT를 VPC당 1개(AZ a)만 둡니다. 운영 시연 시 Main · Payment는 AZ별 NAT(a · b)로 전환합니다. (`20-network`의 `single_nat_gateway` 변수) 결제 VPC의 Network Firewall 엔드포인트 수도 NAT와 같이 1개(a) / 2개(a · b)로 바뀝니다.
 
 ## 컴퓨트
 
@@ -140,7 +147,7 @@
 | 버킷 | 용도 | 접근 |
 | --- | --- | --- |
 | 프론트 정적 호스팅 | React 빌드 산출물 | CloudFront OAC만 허용 |
-| 로그 버킷 | 장기 로그 보관 — 앱 로그 (`app-logs/`), VPC Flow Logs (`vpc-flow-logs/`), ALB 액세스 로그 (`alb/`) | Fluent Bit 직접 전송, Athena 조회, Object Lock (GOVERNANCE 7일, 90일 보관) |
+| 로그 버킷 | 장기 로그 보관 — 앱 로그 (`app-logs/`), VPC Flow Logs (`vpc-flow-logs/`), 결제 VPC Network Firewall flow 로그 (`network-firewall/`), ALB 액세스 로그 (`alb/`) | Fluent Bit 직접 전송, Athena 조회, Object Lock (GOVERNANCE 7일, 90일 보관) |
 | OIDC 발급자 | 자체 IRSA의 OIDC 발급자 정보 · JWKS | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
 
 
