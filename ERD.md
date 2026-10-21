@@ -393,13 +393,20 @@ stateDiagram-v2
   PROCESSING --> APPROVED: 토스 승인
   PROCESSING --> FAILED: 토스 거절
   PROCESSING --> UNKNOWN: 타임아웃
-  UNKNOWN --> APPROVED: 토스 조회 (대사 배치, 구현 예정)
-  UNKNOWN --> FAILED: 토스 조회 (대사 배치, 구현 예정)
+  UNKNOWN --> APPROVED: PG 조회 (대사 배치)
+  UNKNOWN --> FAILED: PG 조회 (대사 배치)
   APPROVED --> REFUND_REQUESTED: 환불 요청
   REFUND_REQUESTED --> REFUNDED: 토스 취소 성공
   REFUND_REQUESTED --> REFUND_FAILED: 실패 (대사 배치 재시도·알람)
   REFUND_FAILED --> REFUNDED: 재시도 성공
 ```
+
+> **결제 대사 배치** (✅ LDP-97, `payment-service/src/reconciliation/payment-reconciliation.service.ts`)
+> - 1분 간격(`RECONCILIATION_INTERVAL_SECONDS`, 0이면 끔). (`status`, `updatedAt`) Index로 대상을 찾고, 시간 비교는 DB 시계(`NOW()`)로 합니다.
+> - ① `UNKNOWN`·`PROCESSING`이 2분 넘게 그대로면 PG(토스·pg-mock)에 **결제 번호(`payment_key`)로 조회** → 승인 완료면 `APPROVED` + `PAYMENT_APPROVED`, 실패로 끝남·PG에 없음·취소됨이면 `FAILED` + `PAYMENT_FAILED`, 진행 중·조회 실패면 다음에 다시. 토스는 승인 요청을 처음 기록할 때부터 결제 번호를 저장합니다(LDP-97).
+> - 결제 번호가 없는 건은 확정하지 않고 처음 발견할 때 알람 — PG 콘솔에서 주문번호로 확인합니다.
+> - ② `REFUND_FAILED`(2분 뒤)와 10분 넘게 멈춘 `REFUND_REQUESTED`를 **처음 정한 환불 키 그대로** 다시 취소 요청 → PG가 한 번만 환불. `raw_response.refundAttempts`가 10이 되면 자동 재시도를 멈추고 알람.
+> - 여러 대가 떠 있으면 `GET_LOCK`을 잡은 한 대만 돌고, 상태 변경은 모두 조건부라 겹쳐도 한 번만 반영됩니다.
 
 | 2차 값 | 3차 값 |
 |---|---|
@@ -508,7 +515,7 @@ sequenceDiagram
 5. 한 트랜잭션: `REFUNDED`(또는 `REFUND_FAILED`) + `payment_outbox`
 6. 결제결과 큐 → booking `payment_result_inbox`
 
-> 승인된 결제가 없으면(결제 전 취소) 3~6은 일어나지 않습니다. `REFUND_FAILED`는 같은 환불 키로 다시 요청하면 재시도되며, 자동 재시도는 대사 배치(구현 예정)가 맡습니다.
+> 승인된 결제가 없으면(결제 전 취소) 3~6은 일어나지 않습니다. `REFUND_FAILED`는 같은 환불 키로 다시 요청하면 재시도되며, 자동 재시도는 대사 배치가 맡습니다 (✅ LDP-97, 아래 "결제 대사 배치").
 
 ## 테이블 정의
 
@@ -596,7 +603,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payments` | UNIQUE (`idempotency_key`), UNIQUE (`payment_key`), UNIQUE (`refund_idempotency_key`) | 멱등, PG 식별자 중복 방지 |
 | `payments` | UNIQUE `uk_approved_reservation` | 예약당 승인 결제 1건 |
 | `payments` | (`reservation_id`), (`user_id`) | 예약별·회원별 조회 |
-| `payments` | (`status`, `updatedAt`) | 대사 배치 (오래된 `PROCESSING`·`UNKNOWN`·`REFUND_*`) |
+| `payments` | (`status`, `updatedAt`) | 대사 배치 (오래된 `PROCESSING`·`UNKNOWN`·`REFUND_*`) — ✅ 결제 V2, 사용 LDP-97 |
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 

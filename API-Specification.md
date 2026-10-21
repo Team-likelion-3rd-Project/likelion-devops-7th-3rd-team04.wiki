@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-21: 🆕 결제 대사 배치 구현 — 결과 불명(`UNKNOWN`) 결제를 PG 조회로 확정, 환불 실패(`REFUND_FAILED`) 자동 재시도(5.6·5.9·6장) — LDP-97 #179 / 토스 결제 조회(결제 번호 기준) 추가 — LDP-91 #173
 > - 2026-10-21: 🆕 결제 마감 규칙 적용(회원 당일 체크인 +30분 / 이후 체크인 = 체크인 전날 자정 / 직원 예약 = 만든 날 자정 / 최소 30분, 5.1·5.2), 결제 대기 자동 만료 배치 구현(마감 지나면 `EXPIRED` + 재고 반환, 결제 확인 중이면 보류), 만료·취소 후 승인되면 자동 환불 — LDP-92 #174
 > - 2026-10-21: 🆕 회원가입·탈퇴 중간 실패 처리 — 가입 503 `SIGNUP_FAILED`(프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 로그인 필요)(2.1), 탈퇴 순서 변경·503 `WITHDRAW_INCOMPLETE`(재요청으로 마무리)(3.4) — LDP-96 #178
 > - 2026-10-21: 🆕 회원 탈퇴 — 이용 예정 예약이 있으면 409 `HAS_UPCOMING_RESERVATIONS`, 예약 확인 불가 시 503, 성공 응답 예시를 실제 구현에 맞춤(3.4) — LDP-95 #177
@@ -1097,7 +1098,7 @@ curl --request GET \
 | 3 | → `REFUNDED` / `REFUND_FAILED` | 결과를 결제 결과 이벤트(6.6 `PAYMENT_REFUNDED` / `PAYMENT_REFUND_FAILED`)로도 전달 |
 
 - 환불 멱등 키는 **예약 ID로 항상 같은 값**을 만들어 씁니다. 취소가 재시도되거나 두 번 들어와도 환불은 1번만 됩니다(결제 DB UNIQUE + 토스 `Idempotency-Key`).
-- `REFUND_FAILED`는 결제 서버의 환불(gRPC `RefundPayment`)을 **같은 환불 키로 다시 호출하면** 재시도됩니다. 사용자가 예약을 다시 취소하는 경로는 없으므로(이미 `CANCELLED` → 409), 재시도는 대사 배치(구현 예정)나 운영자 재요청으로 합니다.
+- `REFUND_FAILED`는 결제 서버의 환불(gRPC `RefundPayment`)을 **같은 환불 키로 다시 호출하면** 재시도됩니다. 사용자가 예약을 다시 취소하는 경로는 없으므로(이미 `CANCELLED` → 409), 재시도는 🆕 **대사 배치**(LDP-97)가 2분 뒤부터 자동으로 합니다 — 10번 실패하면 자동 재시도를 멈추고 알람(운영자가 PG 콘솔에서 수동 환불).
 
 ```shell
 curl --request PUT \
@@ -1249,7 +1250,7 @@ curl --request POST \
 | `APPROVED` | 결제 승인 완료 | "결제 확정 처리 중" → 5.3 재조회로 `RESERVED` 확인 후 완료 화면 |
 | `FAILED` + `retryable: true` | 카드 거절 등. 예약은 `PENDING_PAYMENT` 그대로 | "다시 결제하기" (5.8부터 다시, `paymentDueAt`까지) |
 | `FAILED` + `retryable: false` | 재시도 불가 (5번째 시도 실패 등). 예약이 `PAYMENT_FAILED`, 재고 반환 | 재시도 불가 안내 |
-| `UNKNOWN` | PG 응답 지연·타임아웃, 결제 서버 호출 실패. 결과 이벤트가 오면 확정(토스 조회로 확정하는 대사 배치는 구현 예정) | "결제 확인 중", 결제 버튼 막기(5.1 `CONFIRMING`), 5.3 재조회 |
+| `UNKNOWN` | PG 응답 지연·타임아웃, 결제 서버 호출 실패. 결과 이벤트가 오면 확정. 🆕 2분 넘게 결과가 없으면 대사 배치(LDP-97)가 PG에 결제 번호로 조회해 승인·실패로 확정하고 같은 결과 이벤트를 보냄 | "결제 확인 중", 결제 버튼 막기(5.1 `CONFIRMING`), 5.3 재조회 |
 | `PROCESSING` | 같은 주문이 이미 처리 중 | `UNKNOWN`과 같음 |
 
 `code` (`result: FAILED`일 때만)
@@ -1518,9 +1519,9 @@ curl --request POST \
 > | `PROCESSING` | 승인 요청 접수, PG 처리 중 |
 > | `APPROVED` | 승인 완료 (2차의 `paid`) |
 > | `FAILED` | PG 거절 |
-> | `UNKNOWN` | PG 응답 지연·타임아웃 — 토스 조회로 `APPROVED`/`FAILED` 확정 (대사 배치 구현 예정) |
+> | `UNKNOWN` | PG 응답 지연·타임아웃 — 🆕 대사 배치가 PG 조회(결제 번호)로 `APPROVED`/`FAILED` 확정 (LDP-97) |
 > | `REFUND_REQUESTED` | 환불 요청, 처리 중 |
-> | `REFUND_FAILED` | 환불 실패 — 같은 환불 키로 재요청 시 재시도 (대사 배치 구현 예정, 5.6) |
+> | `REFUND_FAILED` | 환불 실패 — 🆕 대사 배치가 같은 환불 키로 자동 재시도, 10번 실패 시 중단·알람 (LDP-97, 5.6) |
 > | `REFUNDED` | 환불 완료 (2차의 `refunded`) |
 
 ### 6.1 ⚠️ `POST /api/payments` — 결제 요청 (제거 예정)
@@ -1812,7 +1813,7 @@ curl --request GET \
 - 결제 웹훅 수신 엔드포인트의 실제 공개 주소(dev: API Gateway+Lambda, prod: 결제 VPC ALB+WAF) 확정 후 6.2 URL 갱신
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
-- 🆕 대사 배치 — `UNKNOWN` 결제를 토스 조회로 확정, `REFUND_FAILED` 자동 재시도 (구현 후 5.9·6장 문구 갱신)
+- ~~🆕 대사 배치 — `UNKNOWN` 결제를 토스 조회로 확정, `REFUND_FAILED` 자동 재시도~~ → LDP-97에서 구현 (5.6·5.9·6장 반영)
 - ~~🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환~~ → LDP-92에서 구현 (1분 간격, 결제 확인 중 보류, 만료 후 승인 시 자동 환불)
 - 🆕 관리자 판매 중지 REST API 공개 여부 (현재 gRPC `SetRoomAvailability`만 있음, 4.11)
 - 🆕 관리자 대시보드 점유율 분모: 객실 수 대신 보유 수량(`totalCount`) 합계 사용 (5.4)
