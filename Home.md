@@ -16,6 +16,7 @@
 - **[API Specification](API-Specification)** — API 엔드포인트 명세
 - **[AWS 인프라 Terraform 스택 설계](AWS-인프라-Terraform-스택-설계)** - AWS 인프라 Terraform 스택 설계
 - **[보안 그룹 계층 설계](보안-그룹-계층-설계)** — VPC 별 SG 계층, 규칙, 구현 이슈 매핑
+- **[챗봇 n8n Workflow & Orchestration](챗봇 n8n Workflow & Orchestration)** — RAG 챗봇 전체 구조
 
 ### 운영
 - **[배포 가이드](배포-가이드)** — 배포 정책, 롤백 정책, 환경별 배포 절차
