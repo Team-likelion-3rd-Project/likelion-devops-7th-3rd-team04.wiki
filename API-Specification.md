@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-21: 🆕 회원가입·탈퇴 중간 실패 처리 — 가입 503 `SIGNUP_FAILED`(프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 로그인 필요)(2.1), 탈퇴 순서 변경·503 `WITHDRAW_INCOMPLETE`(재요청으로 마무리)(3.4) — LDP-96 #178
 > - 2026-10-21: 🆕 회원 탈퇴 — 이용 예정 예약이 있으면 409 `HAS_UPCOMING_RESERVATIONS`, 예약 확인 불가 시 503, 성공 응답 예시를 실제 구현에 맞춤(3.4) — LDP-95 #177
 > - 2026-10-20: 🆕 관리자 대리 예약(5.14)·직원 취소(5.15)·투숙 연장(5.16), 예약 응답에 `linkedReservationId`·`createdByAdminId`·`createdByAdminName`·`cancelledByAdminId`·`cancelReason`·`createdAt` 추가(5.1), 원래 예약 취소 시 연장 예약 함께 취소(5.6), 실패 코드(5.17) — LDP-90 #172
 > - 2026-10-20: 🆕 승인 확인 중(`CONFIRMING`)이면 결제 준비·다른 시도의 승인을 409 `PAYMENT_CONFIRMING`으로 거절(5.8·5.9·5.10), `lastPaymentAttemptStatus`는 최신 시도가 아니어도 확인 중인 시도가 있으면 `CONFIRMING`(5.1) — LDP-85 #167
@@ -120,6 +121,14 @@ curl --request POST \
   "error": "Bad Request"
 }
 ```
+
+**🆕 가입 도중 실패** (LDP-96) — 가입은 프로필(user-service) → 비밀번호(auth-service) → 로그인 토큰(Valkey) 순서로 서비스 여러 곳에 걸쳐 진행됩니다. 중간에 실패하면 아래 코드로 구분해 알려 줍니다 (실패 응답 형식은 5.10과 같음).
+
+| `code` | 상태 | `retryable` | 상황 | 프론트 처리 |
+|---|---|---|---|---|
+| `SIGNUP_FAILED` | 503 | true | 비밀번호 저장 실패 — **만든 프로필을 되돌려** 남는 데이터가 없음 | "잠시 후 다시 시도해 주세요" → 같은 이메일로 다시 가입 가능 |
+| `SIGNUP_COMPLETED_LOGIN_REQUIRED` | 503 | false | **가입은 완료**, 로그인 토큰 발급만 실패 | "가입이 완료됐어요. 로그인해 주세요" → 로그인 화면 (다시 가입하면 "이미 가입된 이메일") |
+| (기존) 이메일 중복 등 | 400 | - | `"이미 가입된 이메일입니다."` (NestJS 기본 형식) | 기존대로 |
 
 ---
 
@@ -370,6 +379,9 @@ curl --request DELETE \
 |---|---|---|---|
 | 🆕 `HAS_UPCOMING_RESERVATIONS` | 409 | false | 이용 예정 예약이 있음 → 프론트는 "예약을 먼저 취소해 주세요" 안내 + 내 예약(5.3)으로 이동 |
 | 🆕 `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 예약 확인 불가(서버 간 통신 장애) — 확인 없이 지우지 않고 멈춤, 잠시 후 재시도 |
+| 🆕 `WITHDRAW_INCOMPLETE` | 503 | true | 탈퇴 도중 멈춤(로그인 저장소·서버 간 통신 장애) — **같은 요청을 다시 보내면 남은 단계부터 끝까지 처리** (LDP-96) |
+
+> 🆕 **지우는 순서** (LDP-96): 이용 예정 예약 확인 → 로그인 세션(Valkey) → 비밀번호 → 프로필(`deleted_user`로 이관)을 마지막에. 각 단계는 다시 실행해도 안전합니다(이미 지워졌으면 넘어감). 이미 탈퇴가 끝난 뒤 같은 요청이 다시 와도 200입니다.
 | (기존) | 404 | - | 존재하지 않는 회원 (NestJS 기본 형식) |
 
 ---
