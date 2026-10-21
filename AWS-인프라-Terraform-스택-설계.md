@@ -112,7 +112,7 @@ cd 20-network && terragrunt plan   # 스택 하나
 | `10-global` | 🔒 | Route53 Hosted Zone·ACM 인증서 (도메인 구매 후 활성화), 자체 IRSA (OIDC 발급자 S3 + IAM OIDC Provider), 장기 로그 S3 (Object Lock) |
 | `11-registry` | 🔒 | ECR 리포지토리 (backend 서비스 8개 + main · payment migrations), 결제 서버용 이미지 태그 Parameter Store |
 | `12-secrets` | 🔒 | 외부에서 발급한 비밀값 Secret (Runner Tailscale OAuth · GitLab 토큰, 이후 토스 · GitHub App 키). 값은 ephemeral 변수 + write-only |
-| `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment), 서브넷, IGW, NAT, 게이트웨이 엔드포인트 (S3·DynamoDB), Route53 Resolver DNS Firewall (결제 VPC), VPC Flow Logs (결제 VPC) |
+| `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment), 서브넷, IGW, NAT, 게이트웨이 엔드포인트 (S3·DynamoDB), Route53 Resolver DNS Firewall (결제 VPC), Network Firewall (결제 VPC egress, TLS SNI 허용 목록), VPC Flow Logs (결제 VPC) |
 | `21-observability-base` | 🔁 | Amazon Managed Prometheus workspace, SNS → Slack, CloudWatch Log Group, X-Ray |
 | `30-security` | 🔁 | 스택 사이에서 참조되는 Security Group 과 SG 규칙 전체 |
 | `40-cicd` | 🔁 | GitLab Runner ASG 1대 (Deployment VPC, Graviton), Runner IAM (ECR push `team04-hotel/*` · Runner Secret 조회), Ansible 부트스트랩 버킷 |
@@ -149,7 +149,7 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 | `10-global` | 없음 | `zone_id`·인증서 ARN (us-east-1 하나로 CloudFront·ALB·API GW 공용, 도메인 구매 전 null), OIDC issuer URL, OIDC provider ARN, 로그 버킷 이름·ARN |
 | `11-registry` | 없음 | ECR URL, 이미지 태그 파라미터 이름 (계정 ID 가 든 ARN 은 output 하지 않음) |
 | `12-secrets` | 없음 | Secret 이름 |
-| `20-network` | global → 로그 버킷 ARN (Flow Logs) | VPC ID·CIDR, 계층별 서브넷 ID (public / worker / cp / lb / app / db / runner), 라우트 테이블 ID |
+| `20-network` | global → 로그 버킷 ARN · 이름 (Flow Logs · Network Firewall flow 로그) | VPC ID·CIDR, 계층별 서브넷 ID (public / firewall / worker / cp / lb / app / db / runner), 라우트 테이블 ID |
 | `21-observability-base` | 없음 | AMP endpoint·ARN, SNS 토픽 ARN, Log Group 이름 |
 | `30-security` | network → VPC ID, CIDR | SG ID 전부 (ALB, 워커, CP, 내부 NLB, Main DB, Valkey, PrivateLink ENI, 결제 NLB, 결제 앱, 결제 DB, Lambda, Runner, VPCE) |
 | `40-cicd` | network → Deployment runner 서브넷<br>security → Runner SG<br>(12-secrets Secret · 11-registry 저장소는 이름 규칙으로 IAM ARN 생성 — 의존 없음) | Runner Role 이름, ASG 이름 |
@@ -309,6 +309,7 @@ bootstrap                                  🔒 최초 1회
 |---|---|---|
 | `app-logs/` | Fluent Bit (메인 클러스터 · 결제 EC2), CloudWatch Logs 와 동시 전송 | 각 스택의 IAM Role (s3 output 에 `send_content_md5 true` 필요) |
 | `vpc-flow-logs/` | VPC Flow Logs (`20-network`) | 버킷 정책 (`delivery.logs.amazonaws.com`) |
+| `network-firewall/` | 결제 VPC Network Firewall flow 로그 (`20-network`) | 버킷 정책 (`delivery.logs.amazonaws.com`) |
 | `alb/` | ALB 액세스 로그 (`80-main-edge`) | 버킷 정책 (ELB 서비스 계정) |
 
 버킷 정책은 버킷당 하나라 여러 스택이 나눠 가질 수 없으므로, 로그 전달 서비스 권한은 `10-global` 에서 미리 열어 둡니다.
@@ -346,7 +347,7 @@ bootstrap                                  🔒 최초 1회
 1. `bootstrap` apply (로컬 state 유지, 분실 시 `terraform import` 로 복구)
 2. `live/prod/backend.hcl` 추가 (이후 Terragrunt `root.hcl` 로 대체)
 3. `10-global` (도메인 없이), `11-registry`
-4. `modules/vpc` + `20-network` (EKS 서브넷 태그 변수, CP 토글, NAT 개수 토글 포함)
+4. `modules/vpc` + `20-network` (EKS 서브넷 태그 변수, CP 토글, NAT 개수 토글, Network Firewall 경유 선택 입력 포함)
 5. `30-security`
 6. **수직 경로 하나 완성:** `70-main-cluster-kubeadm` (최소 구성) → `80-main-edge` 까지 연결해 ALB → 워커 NodePort 요청 확인
 7. 매일 재생성 시작 (apply / destroy 소요 시간, 실패 사례 기록)
