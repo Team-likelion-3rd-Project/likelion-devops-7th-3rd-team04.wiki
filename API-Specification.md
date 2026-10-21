@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-21: 🆕 회원 탈퇴 — 이용 예정 예약이 있으면 409 `HAS_UPCOMING_RESERVATIONS`, 예약 확인 불가 시 503, 성공 응답 예시를 실제 구현에 맞춤(3.4) — LDP-95 #177
 > - 2026-10-20: 🆕 관리자 대리 예약(5.14)·직원 취소(5.15)·투숙 연장(5.16), 예약 응답에 `linkedReservationId`·`createdByAdminId`·`createdByAdminName`·`cancelledByAdminId`·`cancelReason`·`createdAt` 추가(5.1), 원래 예약 취소 시 연장 예약 함께 취소(5.6), 실패 코드(5.17) — LDP-90 #172
 > - 2026-10-20: 🆕 승인 확인 중(`CONFIRMING`)이면 결제 준비·다른 시도의 승인을 409 `PAYMENT_CONFIRMING`으로 거절(5.8·5.9·5.10), `lastPaymentAttemptStatus`는 최신 시도가 아니어도 확인 중인 시도가 있으면 `CONFIRMING`(5.1) — LDP-85 #167
 > - 2026-10-20: 🆕 객실 이미지 저장소(S3·MinIO) 전환 — 응답 `images[].imageBase64` → `imageUrl`(Presigned URL)·`objectKey`(4.4), 객실 등록은 사진을 받지 않음(4.5), 객실 수정 `images`는 `{ objectKey }[]`·실패 코드(4.8), 삭제 시 저장소 파일도 삭제(4.9), 사진 업로드 URL 발급(4.18) — LDP-88 #170
@@ -332,7 +333,14 @@ curl --request PUT \
 ---
 
 ### 3.4 `DELETE /api/users/me` — 회원 탈퇴
-인증 필요(User). 요청 바디 없음. `users`에서 제거되고 `deleted_user`로 이관.
+인증 필요(User). 요청 바디 없음. `users`에서 제거되고 `deleted_user`로 이관, 비밀번호(자격증명)와 로그인 세션(리프레시 토큰)도 삭제됩니다.
+
+🆕 **이용 예정 예약이 있으면 탈퇴를 거절합니다** (LDP-95, 10-19 결정). 아무것도 지우기 전에 확인하므로 거절되면 계정·예약이 그대로 남습니다. 예약을 먼저 취소(5.6)한 뒤 다시 탈퇴하면 됩니다.
+
+| 이용 예정 예약 (하나라도 있으면 거절) | 탈퇴를 막지 않는 예약 |
+|---|---|
+| 결제 대기(`PENDING_PAYMENT`) 전부 | 취소·만료·결제 실패·이용 완료 |
+| 예약 확정(`RESERVED`) 중 **체크아웃이 오늘(한국 날짜) 이후** — 체크아웃 당일 포함 | 체크아웃이 어제 이전인 예약 |
 
 ```shell
 curl --request DELETE \
@@ -343,11 +351,26 @@ curl --request DELETE \
 **응답 (200 OK)**
 ```json
 {
-  "success": true
+  "message": "회원 탈퇴가 완료되었습니다."
 }
 ```
 
-> ⚠️ 진행 중인 예약이 있어도 확인 없이 탈퇴됩니다 — 알려진 개선 과제.
+**🆕 응답 (409) — 이용 예정 예약 있음** (실패 응답 형식은 5.10과 같음)
+```json
+{
+  "statusCode": 409,
+  "error": "Conflict",
+  "code": "HAS_UPCOMING_RESERVATIONS",
+  "message": "이용 예정 예약이 1건 있어 탈퇴할 수 없습니다. 예약을 먼저 취소해 주세요.",
+  "retryable": false
+}
+```
+
+| `code` | 상태 | `retryable` | 상황 |
+|---|---|---|---|
+| 🆕 `HAS_UPCOMING_RESERVATIONS` | 409 | false | 이용 예정 예약이 있음 → 프론트는 "예약을 먼저 취소해 주세요" 안내 + 내 예약(5.3)으로 이동 |
+| 🆕 `BOOKING_SERVICE_UNAVAILABLE` | 503 | true | 예약 확인 불가(서버 간 통신 장애) — 확인 없이 지우지 않고 멈춤, 잠시 후 재시도 |
+| (기존) | 404 | - | 존재하지 않는 회원 (NestJS 기본 형식) |
 
 ---
 
