@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-22: 🆕 결제 응답에 `receiptUrl`(토스 영수증 주소) 추가, 간편결제는 `paymentMethod`를 `간편결제 · 토스페이`처럼 기록·승인 번호는 카드 결제만(6.3·6.5), 토스 결제위젯 연동 완료에 따라 `customerKey`는 비회원 키(ANONYMOUS)로 결정(9장) — LDP-124
 > - 2026-10-21: 🆕 결제 대사 배치 구현 — 결과 불명(`UNKNOWN`) 결제를 PG 조회로 확정, 환불 실패(`REFUND_FAILED`) 자동 재시도(5.6·5.9·6장) — LDP-97 #179 / 토스 결제 조회(결제 번호 기준) 추가 — LDP-91 #173
 > - 2026-10-21: 🆕 결제 마감 규칙 적용(회원 당일 체크인 +30분 / 이후 체크인 = 체크인 전날 자정 / 직원 예약 = 만든 날 자정 / 최소 30분, 5.1·5.2), 결제 대기 자동 만료 배치 구현(마감 지나면 `EXPIRED` + 재고 반환, 결제 확인 중이면 보류), 만료·취소 후 승인되면 자동 환불 — LDP-92 #174
 > - 2026-10-21: 🆕 회원가입·탈퇴 중간 실패 처리 — 가입 503 `SIGNUP_FAILED`(프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 로그인 필요)(2.1), 탈퇴 순서 변경·503 `WITHDRAW_INCOMPLETE`(재요청으로 마무리)(3.4) — LDP-96 #178
@@ -1626,18 +1627,25 @@ curl --request GET \
     {
       "paymentId": 1,
       "reservationId": 1,
-      "approvalNumber": "12345678",
+      "approvalNumber": "",
       "amount": 400000,
-      "paymentMethod": "CARD",
+      "paymentMethod": "간편결제 · 토스페이",
       "status": "APPROVED",
       "paidAt": "2026-08-16T10:00:03Z",
-      "userId": 1
+      "userId": 1,
+      "receiptUrl": "https://dashboard.tosspayments.com/receipt/redirection?transactionId=..."
     }
   ]
 }
 ```
 
 > `status`는 6장 머리의 7종입니다. 승인 전(`PROCESSING` 등) 결제는 `approvalNumber`, `paidAt`이 빈 문자열(`""`)로 내려옵니다.
+
+| 필드 | 설명 |
+|---|---|
+| `paymentMethod` | 🆕 토스 결제 수단. 카드면 `카드`, 간편결제면 `간편결제 · 토스페이`처럼 어느 간편결제인지까지 (LDP-124). MOCK은 `CARD` |
+| `approvalNumber` | 카드 승인 번호. **카드 결제에만 있고** 간편결제(토스페이 등)는 토스 응답에 카드 정보가 없어 빈 문자열 |
+| `receiptUrl` | 🆕 토스 영수증 주소 — 결제·취소 내역 확인용(새 창으로 열기). 환불 뒤에도 같은 주소. MOCK·승인 전 결제는 빈 문자열 (LDP-124) |
 
 ---
 
@@ -1808,7 +1816,7 @@ curl --request GET \
 ## 9. 후속 논의 항목
 - 전역 예외 필터 도입 — 공통 규칙(`{error, code}`)과 실제 구현(`{statusCode, message, error}`) 불일치 해소
 - ~~`/health/live`, `/health/ready` 전용 엔드포인트 추가~~ → 전 서비스 `GET /health`로 반영 완료(1장, LDP-29). liveness/readiness 분리는 필요해지면 검토
-- 🆕 토스 결제위젯 연동 시 `customerKey`(고객 식별 키)를 5.8 응답에 추가할지 결정 (테스트 키 발급 후)
+- ~~🆕 토스 결제위젯 연동 시 `customerKey`(고객 식별 키)를 5.8 응답에 추가할지 결정~~ → 프론트가 비회원 키(`ANONYMOUS`)로 연동해(#240) 5.8 응답에 추가하지 않음. 저장 카드·회원별 결제 수단이 필요해지면 다시 검토
 - 🆕 새 결제 흐름 반영 후 6.1 `POST /api/payments` 제거
 - 결제 웹훅 수신 엔드포인트의 실제 공개 주소(dev: API Gateway+Lambda, prod: 결제 VPC ALB+WAF) 확정 후 6.2 URL 갱신
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
