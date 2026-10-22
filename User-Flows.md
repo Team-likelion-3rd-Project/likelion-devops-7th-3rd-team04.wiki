@@ -1,9 +1,9 @@
 # User Flows
 
-> **기준:** 3차 저장소 `frontend`의 라우트(`frontend/src/App.tsx`, `frontend/src/admin/AdminApp.tsx`)와 API 호출 코드(`frontend/src/api/*`). 2차 최종 코드(`c6356bd`)를 #34에서 이전한 것이라 분석 내용이 그대로 유효합니다. · 작성 2026-10-08 (#21) · 현행화 2026-10-13 (#59)
+> **기준:** 3차 저장소 `frontend`의 라우트(`frontend/src/App.tsx`, `frontend/src/admin/AdminApp.tsx`)와 API 호출 코드(`frontend/src/api/*`). 2차 최종 코드(`c6356bd`)를 #34에서 이전한 것이라 분석 내용이 그대로 유효합니다. · 작성 2026-10-08 (#21) · 현행화 2026-10-13 (#59) · 2026-10-22 (가입·탈퇴 오류, 토스 결제위젯, 예약 관리, 401 자동 재발급, 영수증)
 > **표시:** 🔒 로그인 필요 · 🛡️ 관리자 전용 · ⚠️ 3차에서 바뀌거나 개선할 부분
 > **함께 보기:** API 요청·응답 형식은 [API Specification](API-Specification), 데이터 구조와 결제 흐름은 [ERD](ERD#결제-흐름과-테이블)
-> 결제는 현재 **모의 결제**(결제 모달 → `POST /api/payments`)입니다. 3차 목표인 토스 결제 흐름은 [4-2](#4-2-결제-3차-목표-토스--결제-분리)를 참고하세요.
+> 결제는 3차 흐름(결제 준비 → 토스 결제위젯 또는 MOCK → 승인 → SQS로 예약 확정)으로 바뀌었습니다 (PR #86, #240). 4는 2차 기록이고, 현재 흐름은 [4-2](#4-2-결제-3차-목표-토스--결제-분리)를 보세요.
 
 ## 목차
 1. [화면 지도](#화면-지도)
@@ -106,7 +106,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 회원가입 | `/signup` | SignupPage | - | `POST /api/auth/register` |
 | 챗봇 (위젯) | 모든 고객 화면 | ChatWidget | 선택 | `POST /api/chat-bots/messages` |
 
-### 관리자 (8개 라우트)
+### 관리자 (9개 라우트)
 
 | 구분 | 경로 | 컴포넌트 | 호출 API |
 |---|---|---|---|
@@ -118,6 +118,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 호텔 상세 | `/admin/hotels/:hotelId` | AdminHotelDetailPage | 호텔·객실·통계 조회, `POST /api/hotels/:id/rooms`(객실 등록) → 사진 있으면 `POST .../rooms/:roomId/images/upload-url` → 저장소 PUT → `PUT .../rooms/:roomId`(사진 붙이기) |
 | 객실 상세 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminRoomDetailPage | 객실·가용성 조회, `PUT`(수정, 새 사진은 업로드 URL → 저장소 PUT), `DELETE`(삭제), 호실 `GET/POST .../rooms/:roomId/units`·`PUT .../units/:id`·`PUT .../units/:id/status` |
 | 호실 배정 | `/admin/room-assignments` | AdminRoomAssignmentsPage | `GET /api/hotels`, `GET /api/hotels/:id/rooms`, `GET /api/hotels/:id/unit-assignments`, `PUT /api/bookings/:id/room-unit` |
+| 예약 관리 | `/admin/reservations` | AdminReservationsPage | `GET /api/bookings`(전체), `POST /api/bookings/admin`(대리 예약), `POST /api/bookings/:id/admin-cancel`(직원 취소), `POST /api/bookings/:id/extensions`(투숙 연장), 회원·호텔·객실 조회 |
 
 ---
 
@@ -136,6 +137,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 - **예외 흐름:**
   - 이메일·비밀번호가 틀리면 로그인 화면에 오류 메시지를 보여줘요.
   - 이미 가입된 이메일이면 회원가입 화면에 오류 메시지를 보여줘요.
+  - 가입은 끝났는데 로그인 토큰만 못 받으면(`SIGNUP_COMPLETED_LOGIN_REQUIRED`) 로그인 화면으로 보내고 "가입이 완료됐어요. 로그인해 주세요."를 보여줘요. 가입 자체가 실패하면(`SIGNUP_FAILED`) 같은 이메일로 다시 가입할 수 있어요 (#223).
   - Refresh 쿠키가 없거나 만료됐으면 비로그인 상태로 계속 진행해요.
 - ⚠️ 로그인하면 항상 메인(`/`)으로 이동해요. 로그인 전에 보던 화면(예: 예약 옵션)으로 돌아가지 않아요.
 
@@ -177,6 +179,8 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 
 ## 4. 결제 (현재: 모의 결제)
 
+> 2차 기록이에요. 3차에서는 [4-2](#4-2-결제-3차-목표-토스--결제-분리) 흐름으로 바뀌었어요.
+
 ```
 예약 완료 ④ 또는 예약 상세 -> 결제하기 -> 결제 모달(결제수단 선택) -> POST /api/payments
   -> 결제 완료 모달 -> 결제 내역 /mypage/payments (예약 상태 RESERVED)
@@ -191,6 +195,10 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 ### 4-2. 결제 (3차 목표: 토스 + 결제 분리)
 
 「백엔드 메인 - 결제 분리 흐름」 기준이에요. 사용자 화면에서 달라지는 점만 정리했어요.
+
+> ✅ **구현됨** — 결제 준비·결과 화면(#82, PR #86), 토스 결제위젯(#232, PR #240), 결제 마감 표시(LDP-92 #226). 화면 상세는 [UI Screens P-01](UI-Screens#p-01-결제-모달--p-02-결제-결과--p-03-결제-실패취소)
+>
+> 실제 흐름: 결제하기 → `POST /api/bookings/:id/payment-attempts`(결제 준비) → TOSS면 결제위젯(결제 수단·약관) → 토스 결제창 → `/reservation/payment/success` 에서 `.../payment-attempts/confirm`(승인) → 결과 / MOCK이면 위젯 없이 바로 승인
 
 ```
 결제하기 -> (booking) 결제 시도 생성: 주문번호·금액 -> 토스 결제위젯(사용자 인증)
@@ -207,6 +215,8 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
   - 금액 위변조나 시도 횟수 초과면 `PAYMENT_FAILED`가 되고 재고가 반환돼요.
   - 승인 응답이 타임아웃되면 결과를 모르는 상태예요. "처리 중"으로 보여주고, 서버가 토스 조회로 결과를 확정해요.
   - 30분 동안 결제가 없으면 `EXPIRED`가 되고 재고가 반환돼요.
+  - (현재) 결제 마감은 서버가 정해요(LDP-92): 당일 체크인은 30분, 내일 이후 체크인은 전날 자정, 직원이 만든 예약은 만든 날 밤 자정. 화면은 "N월 N일 자정(밤 12시)까지 (N시간 남음)"으로 보여줘요.
+  - (현재) 이전 결제를 서버가 확인 중이면(409 `PAYMENT_CONFIRMING`) 결제 버튼을 막고 "결제 승인을 확인하고 있습니다"를 보여줘요.
 
 ## 5. 결제 대기 예약 다시 결제
 
@@ -238,9 +248,11 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 ```
 결제 내역 /mypage/payments (GET /api/payments/me) -> 결제 상세 /mypage/payments/:paymentId
   -> 연결된 예약 상세 /mypage/reservations/:reservationId
+  -> (토스 결제) 영수증 보기 -> 토스 영수증 페이지 새 창 (receiptUrl)
 ```
 - **전제 조건:** 🔒 로그인 필요
 - **예외 흐름:** 조회에 실패하면 오류 문구를 보여줘요.
+- 간편결제(토스페이 등)는 승인번호가 없어서 결제 상세에 승인번호 줄을 보여주지 않아요. MOCK 결제는 영수증 주소가 없어 `영수증 보기` 버튼이 없어요 (#255).
 
 ## 8. 회원 정보 · 비밀번호 · 탈퇴
 
@@ -253,6 +265,8 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 - **예외 흐름:**
   - 비밀번호 변경이 실패하면(예: 현재 비밀번호 불일치) 서버 메시지를 보여줘요.
   - 탈퇴하면 회원 정보는 `deleted_user`로 옮겨지고, 자격증명은 삭제돼요.
+  - 이용 예정 예약(결제 대기·예약 확정)이 있으면 탈퇴할 수 없어요(`HAS_UPCOMING_RESERVATIONS`, `내 예약 보기` 링크). 예약 확인이 안 되면(`BOOKING_SERVICE_UNAVAILABLE`) 탈퇴를 멈추고 계정은 그대로예요.
+  - 탈퇴가 중간에 멈추면(`WITHDRAW_INCOMPLETE`) 로그인 상태를 유지하고 `탈퇴 다시 시도` 버튼으로 남은 단계부터 마무리해요 (#223).
 
 ## 9. 챗봇
 
@@ -276,6 +290,10 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 대시보드 -> 회원 목록 /admin/users -> 회원 상세 /admin/users/:userId
         -> 호텔 목록 /admin/hotels -> 호텔 상세(통계·객실 목록, 객실 등록) -> 객실 상세(가용성 조회, 수정, 삭제, 호실 추가·수정·점검)
         -> 호실 배정 /admin/room-assignments -> 지점·기간 선택 -> 호실×날짜 표 -> 미배정 예약 선택 -> 비어 있는 호실 골라 배정 (변경·해제)
+        -> 예약 관리 /admin/reservations -> 예약 목록(지점·상태·검색)
+             -> 대리 예약 만들기: 회원·지점·객실 종류·날짜·인원 -> POST /api/bookings/admin -> 손님 앱 결제 대기에 나타남
+             -> 취소: 사유 입력 -> POST /api/bookings/:id/admin-cancel -> 결제됐으면 전액 환불, 연결된 연장도 함께 취소
+             -> 연장(예약 확정만): 새 체크아웃·같은 호실 유지 -> POST /api/bookings/:id/extensions -> 손님이 결제해야 확정
 
 객실 사진 올리기 (LDP-88): 사진 선택(미리보기) -> 저장 -> 업로드 URL 발급 -> 브라우저가 저장소(MinIO·S3)에 직접 PUT -> 객실 수정 images[{objectKey}]
 ```
@@ -285,7 +303,9 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
   - 객실을 삭제하면 사진(저장소 파일 포함)과 날짜별 재고도 함께 삭제돼요.
   - 사진은 JPG·PNG·WEBP, 장당 5MB까지예요. 새 객실은 먼저 등록한 뒤 사진을 올리고, 사진만 실패하면 "객실은 등록됐지만 사진을 올리지 못했습니다" 안내가 나와요.
   - 예약은 자동으로 호실에 배정되지 않아요. 직원이 호실 배정 화면에서 같은 객실 종류의 비어 있는 호실에 배정해요. 배정된 예약이 있는 호실은 점검 처리할 수 없어요(먼저 다른 호실로 옮기기).
+  - 직원이 만든 예약(대리 예약·연장)의 결제 마감은 만든 날 밤 자정이에요. 손님 예약 상세에는 "호텔 직원이 대신 예약했어요", "예약 #N의 투숙 연장", "호텔에서 취소: 사유"로 보여요 (#224).
 - 관리자 로그인은 고객 로그인과 달리 **원래 가려던 화면으로 돌아가요.**
+- **객실 사진 seed (#246, PR #250):** `db-seed`가 객실 종류마다 사진 2장(`backend/scripts/seed-images/`)을 저장소에 올리고 `room_images`에 연결해요. 이미 사진이 있는 객실은 건너뛰고, `S3_BUCKET`이 없으면 사진 seed를 하지 않아요.
 
 ---
 
@@ -293,7 +313,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 
 | 상황 | 처리 | 위치 |
 |---|---|---|
-| **401** 인증 만료 | Refresh Token으로 재발급 후 다시 요청 → 그래도 401이면 `/login`(관리자는 `/admin/login`)으로 이동 | 각 페이지, `adminApi.ts` |
+| **401** 인증 만료 | Refresh Token으로 재발급 후 같은 요청을 한 번 다시 보냄 → 그래도 401이면 `/login`(관리자는 `/admin/login`)으로 이동. 고객 API는 `authorizedFetch`가 자동 처리해서 15분이 지나도 화면이 튕기지 않아요 (#253, PR #254). 동시에 여러 요청이 401이면 재발급은 한 번만 해요 | `gateway.ts` `authorizedFetch`, `adminApi.ts` |
 | **429** 요청 제한 | 실패로 보여주지 않고 자동 재시도 (누적 대기 시간 한도까지) | `gateway.ts` `fetchWithRateLimitRetry` |
 | 5xx · 네트워크 오류 | 화면별 오류 문구 ("일시적으로 … 잠시 후 다시 시도해주세요") | 각 페이지 |
 | 403 | 본인 데이터가 아닐 때 (예: 다른 사람의 예약 시설 내역) | booking API |
@@ -334,7 +354,7 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 | # | 내용 | 관련 흐름 |
 |---|---|---|
 | 1 | 호텔 목록·상세 하드코딩(`data/hotels.ts`)을 API 조회로 전환 | 2, 성능 A |
-| 2 | 토스 결제위젯, 성공/실패 URL, "확정 처리 중"·만료 시각·`PAYMENT_FAILED`/`EXPIRED` 표시 | 4-2, 5 |
+| 2 | ✅ 토스 결제위젯, 성공/실패 URL, "확정 처리 중"·결제 마감 표시 (PR #86, #240) | 4-2, 5 |
 | 3 | 취소 후 "환불 진행 중 / 완료" 표시 | 6 |
 | 4 | 로그인 후 원래 화면으로 복귀, 예약하기에서 비로그인이면 로그인 화면으로 이동 | 1, 3 |
 | 5 | Error Boundary와 공통 오류·점검 화면 (Backend·AI 서비스 장애 대응) | 공통, 9 |
