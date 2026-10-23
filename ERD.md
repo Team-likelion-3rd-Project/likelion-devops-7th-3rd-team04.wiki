@@ -118,6 +118,16 @@ erDiagram
     datetime createdAt
     datetime updatedAt
   }
+  notices {
+    int notice_id PK "🆕 V12 LDP-147"
+    varchar title "200자"
+    text body "일반 텍스트"
+    enum category "NOTICE / EVENT / MAINTENANCE"
+    tinyint is_pinned "중요 고정"
+    int created_by_admin_id "admins 참조, FK 없음, seed는 NULL"
+    datetime created_at
+    datetime updated_at
+  }
   hotels {
     int hotelId PK
     varchar name
@@ -254,6 +264,7 @@ erDiagram
   rooms |o..o{ reservations : "참조 (배정된 호실)"
   facilities ||..o{ reservation_facilities : "참조"
   users ||..o| deleted_user : "탈퇴 시 복사"
+  admins |o..o{ notices : "참조 (작성 직원)"
 ```
 
 ### 🆕 객실 구조 이름 대응 (LDP-82)
@@ -564,6 +575,7 @@ sequenceDiagram
 | ✏️ `room_images` | `imageId` | `room_type_id` → room_types (FK) | ✏️ 파일은 저장소(MinIO · S3), DB에는 `object_key`(경로)만 저장 (LDP-82, 기존 `image_base64` 삭제) |
 | `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
 | `room_availabilities` | (`room_type_id`, `date`) 복합 PK | `room_type_id` → room_types (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `room_types.total_count - booked_count` (V8 #132, 이름 LDP-82) |
+| 🆕 `notices` | `notice_id` | `created_by_admin_id` (FK 없음, admins는 user-service) | 공지사항 (메인 V12, LDP-147). 분류 `NOTICE`/`EVENT`/`MAINTENANCE`, 중요 고정 `is_pinned`. 관리자 작성·수정·삭제(실제 삭제), 고객은 로그인 없이 조회. Index (`is_pinned`, `created_at`) = 고정 먼저·최신순 목록 |
 
 ### 예약 (booking-service)
 
@@ -614,7 +626,7 @@ ALTER TABLE payments
 | 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | ✅ 메인 V9 (#182) |
 | 🆕 12 | 메인 | `pending_refunds.reservation_id` → `reservations.reservationId` | RESTRICT | 환불 요청 대기열 (예약은 금전 기록이라 삭제하지 않음) | ✅ 메인 V11 (#236) |
 
-FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
+FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`
 
 ### Index
 
@@ -653,7 +665,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 ## 마이그레이션
 
-**현재 (2026-10-23):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V11**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-10-23):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V12**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -700,6 +712,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V9 | ✅ LDP-82·83 확정 구조: `rooms` → `room_types` 이름 변경(객실 종류 컬럼 `room_type_id`), 실제 호실 `rooms` 생성(FK 10, UNIQUE (`hotel_id`, `room_number`)), `reservations`에 `room_type_id` 이름 변경·`room_id`(배정 호실)·`linked_reservation_id`(FK 11)·`created_by_admin_id`·`created_by_admin_name`·`cancelled_by_admin_id`·`cancel_reason` 추가, CHECK `total_count >= 0`. 시드가 보유 수량만큼 호실을 만들어 `total_count` = ACTIVE 호실 수로 맞춤 (#168, PR #182) |
 | V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191) |
 | V11 | ✅ `pending_refunds`(환불 요청 대기열) 생성 — PK `reservation_id`, FK 12, (`completed_at`, `next_attempt_at`) Index (LDP-97, #236) |
+| V12 | ✅ `notices`(공지사항) 생성 — (`is_pinned`, `created_at`) Index. 첫 공지 6건은 seed가 비어 있을 때만 (LDP-147) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
@@ -773,7 +786,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - [ ] 🆕 수동 처리 상태(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED`)를 PG 콘솔에서 처리한 뒤 DB 상태를 정리하는 절차
 
 **후보 (3차 범위 미정)**
-- `notices` (공지사항, F23·F24): 2차 설계에는 있었지만 구현되지 않음. 프론트 공지 화면은 빈 placeholder
+- ~~`notices` (공지사항, F23·F24)~~ → V12에서 구현 (LDP-147, API 명세 4.19)
 - `policies` (이용·환불 규정, F14·F15): 지금은 프론트에 하드코딩
 - 레스토랑 정보 (F22): ver4 때 다음 프로젝트로 넘김
 - ~~`room_images` → S3 이전~~ → LDP-82에서 구조 확정(`object_key`), 메인 DB 서비스별 계정 분리 (지금은 메인 서비스가 `hotel_app` 하나를 공유)

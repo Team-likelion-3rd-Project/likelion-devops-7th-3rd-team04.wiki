@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 공지사항 API — 목록·상세(로그인 불필요), 작성·수정·삭제(관리자), 메인 DB `notices`(V12) (4.19) — LDP-147
 > - 2026-10-23: 🆕 관리자 목록 조건·페이지 — 예약 목록 `page`·`size`·`hotelId`·`status`·`keyword`·`linkedTo`(5.1), 회원 목록 `page`·`size`·`keyword`(3.1), 응답에 `total`. 조건이 없으면 예전과 같은 전체 목록 — LDP-136
 > - 2026-10-23: 🆕 api-gateway 요청 본문 최대 크기 20MB → 1MB, 넘으면 413 (공통 규칙·8장) — LDP-134
 > - 2026-10-23: 🆕 결제 응답에 `refundedAt`(환불 완료 시각) 추가(6.3·6.5) — 예약 취소 결과 화면의 환불 진행 상황 표시용 — LDP-139
@@ -933,6 +934,96 @@ curl --request POST \
 
 ---
 
+### 4.19 🆕 공지사항 API (LDP-147)
+
+hotel-service가 소유합니다(메인 DB `notices`, V12). **조회는 로그인 없이**, 작성·수정·삭제는 **관리자만**(고객 토큰 403, 비로그인 401).
+
+**공지 항목 필드**
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `noticeId` | number | 공지 ID |
+| `title` | string | 제목 (1~200자) |
+| `body` | string | 본문 (1~10,000자). **일반 텍스트** — 화면은 HTML로 해석하지 말고 줄바꿈만 살려 표시(`white-space: pre-line`) |
+| `category` | string | `NOTICE`(안내) / `EVENT`(이벤트) / `MAINTENANCE`(점검) — 화면에서 한글로 표시 |
+| `isPinned` | boolean | 중요 공지 — 목록 맨 위 |
+| `createdByAdminId` | number \| null | 작성 직원. seed로 넣은 공지는 `null` |
+| `createdAt` | string | 작성일 (ISO 8601) — 화면의 날짜 |
+| `updatedAt` | string | 마지막 수정 시각 |
+
+#### `GET /api/notices` — 공지 목록
+인증 불필요. **중요 고정 먼저, 그다음 최신순.** `page`를 생략하면 전체.
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `page` | number | X | 페이지 (1부터) |
+| `size` | number | X | 한 페이지 개수 (기본 20, 최대 100). 메인 "새로운 소식"은 `page=1&size=3` |
+
+```shell
+curl --request GET --url "http://localhost:3000/api/notices?page=1&size=3"
+```
+
+**응답 (200 OK)**
+```json
+{
+  "notices": [
+    {
+      "noticeId": 6,
+      "title": "호텔 브랜드명이 \"머묾(MEOMULM)\"으로 바뀌었습니다",
+      "body": "머무는 순간을 온전히 손님의 시간으로 만들겠다는 뜻을 담아 ...",
+      "category": "NOTICE",
+      "isPinned": true,
+      "createdByAdminId": null,
+      "createdAt": "2026-10-23T00:00:00.000Z",
+      "updatedAt": "2026-10-23T00:00:00.000Z"
+    }
+  ],
+  "total": 6
+}
+```
+
+#### `GET /api/notices/{noticeId}` — 공지 상세
+인증 불필요. 응답은 공지 항목 1개. 없으면 404 `NOTICE_NOT_FOUND`.
+
+#### `POST /api/notices` — 공지 작성 (관리자)
+작성 직원(`createdByAdminId`)은 토큰의 관리자로 기록됩니다. 제목·본문은 앞뒤 공백을 지운 뒤 검사합니다.
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `title` | string | O | 1~200자 |
+| `body` | string | O | 1~10,000자 |
+| `category` | string | O | `NOTICE` / `EVENT` / `MAINTENANCE` |
+| `isPinned` | boolean | X | 생략하면 `false` |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/notices" \
+  --header "Authorization: Bearer <adminAccessToken>" \
+  --header "Content-Type: application/json" \
+  --data '{ "title": "겨울 패키지 오픈", "body": "12월 한 달 ...", "category": "EVENT", "isPinned": true }'
+```
+
+**응답 (201 Created)**: 공지 항목 1개
+
+#### `PUT /api/notices/{noticeId}` — 공지 수정 (관리자)
+요청 바디는 작성과 같고 **모든 칸을 함께 보냅니다**(`isPinned`를 생략하면 고정 해제). 작성 직원·작성일은 그대로. 응답은 수정된 공지, 없으면 404.
+
+#### `DELETE /api/notices/{noticeId}` — 공지 삭제 (관리자)
+실제로 지웁니다. 응답 204 (본문 없음), 없으면 404.
+
+**실패 응답** (5.10 형식)
+
+| 상태 | `code` | 상황 |
+|---|---|---|
+| 400 | - | 제목·본문 길이, 분류 값이 잘못됨 (ValidationPipe 메시지 배열) |
+| 401 / 403 | - | 작성·수정·삭제를 비로그인·고객 토큰으로 호출 |
+| 404 | `NOTICE_NOT_FOUND` | 없는 공지 |
+| 503 | `HOTEL_SERVICE_UNAVAILABLE` | hotel-service 연결 실패 |
+
+> 첫 공지 6건은 seed가 `notices`가 비어 있을 때만 넣습니다(예전 `frontend/src/data/notices.ts` 내용, 날짜 그대로). 관리자가 공지를 고친 뒤 시드를 다시 실행해도 덮어쓰지 않습니다.
+
+---
+
 ## 5. BookingService API
 
 ### 5.1 `GET /api/bookings` — 예약 목록 (관리자)
@@ -944,7 +1035,7 @@ curl --request POST \
 | `size` | number | X | 한 페이지 개수 (기본 20, 최대 100) |
 | `hotelId` | number | X | 지점 |
 | `status` | string | X | 예약 상태, 쉼표로 여러 개 (예: 진행 중 = `PENDING_PAYMENT,RESERVED`) |
-| `keyword` | string | X | 예약번호(숫자) 또는 회원 이름·이메일·연락처 일부. 회원은 user-service에서 먼저 찾고(최대 500명), 그 회원들의 예약을 고른다 |
+| `keyword` | string | X | 예약번호(숫자)·회원 이름·이메일·연락처·**방 번호** 일부 중 하나라도 맞으면. 회원은 user-service(최대 500명), 방 번호는 hotel-service 호실 목록에서 먼저 찾고 그 예약을 고른다 |
 | `linkedTo` | number | X | 이 예약과 그 연장 예약만 — 연장 묶음은 같은 페이지에 없을 수 있어 따로 조회한다 |
 
 ```shell
@@ -977,7 +1068,7 @@ curl --request GET \
 }
 ```
 
-> 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 회원 검색·예약 조회 서비스 장애는 503 `USER_SERVICE_UNAVAILABLE`·`BOOKING_SERVICE_UNAVAILABLE`.
+> 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 회원 검색·호실 조회·예약 조회 서비스 장애는 503 `USER_SERVICE_UNAVAILABLE`·`HOTEL_SERVICE_UNAVAILABLE`·`BOOKING_SERVICE_UNAVAILABLE`.
 
 **예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11, 5.14~5.16 공통)**
 
