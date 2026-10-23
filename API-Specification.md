@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 끝난 예약 환불 재요청은 실패한 환불(`REFUND_FAILED`)을 다시 시도하지 않고 상태만 안내 — 손님 연타로 대사 배치 재시도 간격을 건너뛰지 않게(5.6) — LDP-137
 > - 2026-10-23: 🆕 결제 대사 배치 보강 — 결제 상태 9종(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 수동 처리 상태 추가, 6장), 재조회·환불 재시도 간격 늘리기(2분→최대 1시간)·결과 불명 24시간 기한, 환불 요청 대기열(`pending_refunds`)로 환불 요청 유실 방지, 끝난 예약에 취소를 다시 요청하면 환불 상태를 409 `code`로 안내(5.6), Outbox 발행 방식(6.6) — LDP-97 #236
 > - 2026-10-22: 🆕 결제 응답에 `receiptUrl`(토스 영수증 주소) 추가, 간편결제는 `paymentMethod`를 `간편결제 · 토스페이`처럼 기록·승인 번호는 카드 결제만(6.3·6.5), 토스 결제위젯 연동 완료에 따라 `customerKey`는 비회원 키(ANONYMOUS)로 결정(9장) — LDP-124
 > - 2026-10-21: 🆕 결제 대사 배치 구현 — 결과 불명(`UNKNOWN`) 결제를 PG 조회로 확정, 환불 실패(`REFUND_FAILED`) 자동 재시도(5.6·5.9·6장) — LDP-97 #179 / 토스 결제 조회(결제 번호 기준) 추가 — LDP-91 #173
@@ -1114,7 +1115,7 @@ curl --request PUT \
 
 **🆕 응답 (409·503) — 이미 끝난 예약에 다시 취소 요청 = 환불 상태 안내** (LDP-97)
 
-예약이 이미 `CANCELLED`·`EXPIRED`·`PAYMENT_FAILED`이면 결제 쪽 환불 상태를 확인해 5.10 형식(`code`·`retryable` 포함)으로 알려 줍니다. 결제가 `REFUND_FAILED`면 이 요청으로 같은 환불 키로 다시 환불을 시도합니다.
+예약이 이미 `CANCELLED`·`EXPIRED`·`PAYMENT_FAILED`이면 결제 쪽 환불 상태를 확인해 5.10 형식(`code`·`retryable` 포함)으로 알려 줍니다. 아직 환불을 시작하지 않은 승인 결제(`APPROVED`)면 이 요청으로 환불을 시작합니다. 🆕 실패로 남은 환불(`REFUND_FAILED`)은 이 요청으로 다시 시도하지 **않고** 상태만 알려 줍니다 — 손님이 연달아 눌러도 PG 호출이 늘지 않고, 재시도는 대사 배치가 간격을 늘려 가며 합니다 (LDP-137).
 
 | 결제 쪽 상태 | 상태 | `code` | `retryable` | `message` |
 |---|---|---|---|---|
