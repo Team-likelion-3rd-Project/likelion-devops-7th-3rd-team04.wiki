@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 관리자 예약 목록 응답에 예약자 `guestName`·`guestEmail` (5.1) — LDP-150
 > - 2026-10-23: 🆕 공지사항 API — 목록·상세(로그인 불필요), 작성·수정·삭제(관리자), 메인 DB `notices`(V12) (4.19) — LDP-147
 > - 2026-10-23: 🆕 관리자 목록 조건·페이지 — 예약 목록 `page`·`size`·`hotelId`·`status`·`keyword`·`linkedTo`(5.1), 회원 목록 `page`·`size`·`keyword`(3.1), 응답에 `total`. 조건이 없으면 예전과 같은 전체 목록 — LDP-136
 > - 2026-10-23: 🆕 api-gateway 요청 본문 최대 크기 20MB → 1MB, 넘으면 413 (공통 규칙·8장) — LDP-134
@@ -1061,12 +1062,16 @@ curl --request GET \
       "paymentDueAt": "2026-08-16T10:30:00Z",
       "lastPaymentAttemptStatus": "FAILED",
       "roomUnitId": 3,
-      "roomNumber": "203"
+      "roomNumber": "203",
+      "guestName": "홍길동",
+      "guestEmail": "hong@example.com"
     }
   ],
   "total": 37
 }
 ```
+
+> 🆕 `guestName`·`guestEmail` (LDP-150): 예약자 이름·이메일 — 관리자 예약 목록에만 붙습니다. gateway가 응답의 회원을 user-service에서 **한 번에** 찾아 붙이고(페이지당 1번), 회원이 없거나(탈퇴 등) 회원 조회가 실패하면 빈 문자열입니다(목록은 그대로 응답). 화면은 회원 전체를 따로 불러올 필요가 없습니다.
 
 > 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 회원 검색·호실 조회·예약 조회 서비스 장애는 503 `USER_SERVICE_UNAVAILABLE`·`HOTEL_SERVICE_UNAVAILABLE`·`BOOKING_SERVICE_UNAVAILABLE`.
 
