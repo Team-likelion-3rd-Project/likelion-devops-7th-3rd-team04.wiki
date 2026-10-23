@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 결제 대사 배치 보강 — 결제 상태 9종(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 수동 처리 상태 추가, 6장), 재조회·환불 재시도 간격 늘리기(2분→최대 1시간)·결과 불명 24시간 기한, 환불 요청 대기열(`pending_refunds`)로 환불 요청 유실 방지, 끝난 예약에 취소를 다시 요청하면 환불 상태를 409 `code`로 안내(5.6), Outbox 발행 방식(6.6) — LDP-97 #236
 > - 2026-10-22: 🆕 결제 응답에 `receiptUrl`(토스 영수증 주소) 추가, 간편결제는 `paymentMethod`를 `간편결제 · 토스페이`처럼 기록·승인 번호는 카드 결제만(6.3·6.5), 토스 결제위젯 연동 완료에 따라 `customerKey`는 비회원 키(ANONYMOUS)로 결정(9장) — LDP-124
 > - 2026-10-21: 🆕 결제 대사 배치 구현 — 결과 불명(`UNKNOWN`) 결제를 PG 조회로 확정, 환불 실패(`REFUND_FAILED`) 자동 재시도(5.6·5.9·6장) — LDP-97 #179 / 토스 결제 조회(결제 번호 기준) 추가 — LDP-91 #173
 > - 2026-10-21: 🆕 결제 마감 규칙 적용(회원 당일 체크인 +30분 / 이후 체크인 = 체크인 전날 자정 / 직원 예약 = 만든 날 자정 / 최소 30분, 5.1·5.2), 결제 대기 자동 만료 배치 구현(마감 지나면 `EXPIRED` + 재고 반환, 결제 확인 중이면 보류), 만료·취소 후 승인되면 자동 환불 — LDP-92 #174
@@ -1088,7 +1089,9 @@ curl --request GET \
 
 > 🆕 **연쇄 취소** (LDP-90): 원래 예약을 취소하면 연결된 연장 예약(5.16)도 함께 취소되고 각각 환불됩니다. 연장 예약만 취소하면 연장 예약만 취소되고 원래 예약은 유지됩니다. 직원 취소(5.15)도 같은 규칙입니다.
 
-> 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다. 재고 반환·환불 요청이 실패해도 취소 자체는 성공으로 응답합니다(로그·알람으로 후속 처리).
+> 🆕 환불은 결제 쪽에서 비동기로 진행됩니다. 이 API는 예약이 `CANCELLED`가 된 것까지만 응답하고, 환불 진행 상태는 결제 내역 API(6.3, 6.5)의 `status`로 확인합니다. 재고 반환·환불 요청이 실패해도 취소 자체는 성공으로 응답합니다.
+>
+> 🆕 **환불 요청 유실 방지** (LDP-97): 취소와 "환불 필요"(`pending_refunds`) 기록을 한 트랜잭션으로 묶고, 취소 직후 결제 서비스에 한 번 바로 요청합니다. 실패하면(결제 서버 응답 없음·기한 15초 초과) 환불 요청 워커가 30초부터 두 배씩(최대 1시간) 간격으로 전달될 때까지 다시 요청합니다.
 
 **🆕 환불 흐름** (LDP-28)
 
@@ -1099,7 +1102,7 @@ curl --request GET \
 | 3 | → `REFUNDED` / `REFUND_FAILED` | 결과를 결제 결과 이벤트(6.6 `PAYMENT_REFUNDED` / `PAYMENT_REFUND_FAILED`)로도 전달 |
 
 - 환불 멱등 키는 **예약 ID로 항상 같은 값**을 만들어 씁니다. 취소가 재시도되거나 두 번 들어와도 환불은 1번만 됩니다(결제 DB UNIQUE + 토스 `Idempotency-Key`).
-- `REFUND_FAILED`는 결제 서버의 환불(gRPC `RefundPayment`)을 **같은 환불 키로 다시 호출하면** 재시도됩니다. 사용자가 예약을 다시 취소하는 경로는 없으므로(이미 `CANCELLED` → 409), 재시도는 🆕 **대사 배치**(LDP-97)가 2분 뒤부터 자동으로 합니다 — 10번 실패하면 자동 재시도를 멈추고 알람(운영자가 PG 콘솔에서 수동 환불).
+- `REFUND_FAILED`는 결제 서버의 환불(gRPC `RefundPayment`)을 **같은 환불 키로 다시 호출하면** 재시도됩니다. 자동 재시도는 🆕 **대사 배치**(LDP-97)가 2분부터 두 배씩(최대 1시간) 간격을 늘려 합니다 — 10번 실패하면 `REFUND_MANUAL_REQUIRED`로 옮겨 자동 재시도를 멈춥니다(운영자가 PG 콘솔에서 수동 환불, 알림 없이 상태로만 남김).
 
 ```shell
 curl --request PUT \
@@ -1109,14 +1112,29 @@ curl --request PUT \
 
 **응답 (200 OK)**: 5.1의 항목 1개 형태(`status: "CANCELLED"`)
 
-**응답 (409) — 이미 취소/완료**
+**🆕 응답 (409·503) — 이미 끝난 예약에 다시 취소 요청 = 환불 상태 안내** (LDP-97)
+
+예약이 이미 `CANCELLED`·`EXPIRED`·`PAYMENT_FAILED`이면 결제 쪽 환불 상태를 확인해 5.10 형식(`code`·`retryable` 포함)으로 알려 줍니다. 결제가 `REFUND_FAILED`면 이 요청으로 같은 환불 키로 다시 환불을 시도합니다.
+
+| 결제 쪽 상태 | 상태 | `code` | `retryable` | `message` |
+|---|---|---|---|---|
+| `REFUND_MANUAL_REQUIRED` | 409 | `REFUND_MANUAL_REQUIRED` | false | 자동 환불이 완료되지 않았습니다. 결제사(토스페이먼츠) 또는 고객센터로 문의해 주세요. |
+| `REFUNDED` | 409 | `ALREADY_REFUNDED` | false | 이미 취소되고 환불이 완료된 예약입니다. |
+| `REFUND_REQUESTED`·`REFUND_FAILED` | 409 | `REFUND_IN_PROGRESS` | true | 환불을 처리하고 있습니다. 잠시 후 다시 확인해 주세요. |
+| 결제 없음(결제 전 취소 등) | 409 | `ALREADY_CANCELLED` | false | 이미 취소되었거나 완료된 예약입니다. |
+| 결제 서버 호출 실패 | 503 | `PAYMENT_SERVICE_UNAVAILABLE` | true | 환불 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요. |
+
 ```json
 {
   "statusCode": 409,
-  "message": "이미 취소되었거나 완료된 예약입니다.",
-  "error": "Conflict"
+  "error": "Conflict",
+  "code": "REFUND_MANUAL_REQUIRED",
+  "message": "자동 환불이 완료되지 않았습니다. 결제사(토스페이먼츠) 또는 고객센터로 문의해 주세요.",
+  "retryable": false
 }
 ```
+
+> 지금 프론트 화면에는 끝난 예약의 취소 버튼이 없을 수 있습니다. 수동 처리 상태 안내 위치(결제 상세 등)는 9장 후속 논의.
 
 ---
 
@@ -1251,7 +1269,7 @@ curl --request POST \
 | `APPROVED` | 결제 승인 완료 | "결제 확정 처리 중" → 5.3 재조회로 `RESERVED` 확인 후 완료 화면 |
 | `FAILED` + `retryable: true` | 카드 거절 등. 예약은 `PENDING_PAYMENT` 그대로 | "다시 결제하기" (5.8부터 다시, `paymentDueAt`까지) |
 | `FAILED` + `retryable: false` | 재시도 불가 (5번째 시도 실패 등). 예약이 `PAYMENT_FAILED`, 재고 반환 | 재시도 불가 안내 |
-| `UNKNOWN` | PG 응답 지연·타임아웃, 결제 서버 호출 실패. 결과 이벤트가 오면 확정. 🆕 2분 넘게 결과가 없으면 대사 배치(LDP-97)가 PG에 결제 번호로 조회해 승인·실패로 확정하고 같은 결과 이벤트를 보냄 | "결제 확인 중", 결제 버튼 막기(5.1 `CONFIRMING`), 5.3 재조회 |
+| `UNKNOWN` | PG 응답 지연·타임아웃, 결제 서버 호출 실패. 결과 이벤트가 오면 확정. 🆕 2분 넘게 결과가 없으면 대사 배치(LDP-97)가 PG에 결제 번호로 조회해 승인·실패로 확정하고 같은 결과 이벤트를 보냄. 🆕 확정 못 하면 간격을 늘려(최대 1시간) 다시 조회하고, 24시간이 지나면 `UNKNOWN_MANUAL_REQUIRED`(수동 확인)로 옮김 | "결제 확인 중", 결제 버튼 막기(5.1 `CONFIRMING`), 5.3 재조회 |
 | `PROCESSING` | 같은 주문이 이미 처리 중 | `UNKNOWN`과 같음 |
 
 `code` (`result: FAILED`일 때만)
@@ -1522,8 +1540,10 @@ curl --request POST \
 > | `FAILED` | PG 거절 |
 > | `UNKNOWN` | PG 응답 지연·타임아웃 — 🆕 대사 배치가 PG 조회(결제 번호)로 `APPROVED`/`FAILED` 확정 (LDP-97) |
 > | `REFUND_REQUESTED` | 환불 요청, 처리 중 |
-> | `REFUND_FAILED` | 환불 실패 — 🆕 대사 배치가 같은 환불 키로 자동 재시도, 10번 실패 시 중단·알람 (LDP-97, 5.6) |
+> | `REFUND_FAILED` | 환불 실패 — 🆕 대사 배치가 같은 환불 키로 간격을 늘려(2분→최대 1시간) 자동 재시도 중 (LDP-97, 5.6) |
 > | `REFUNDED` | 환불 완료 (2차의 `refunded`) |
+> | 🆕 `REFUND_MANUAL_REQUIRED` | 환불을 10번 시도해도 실패(또는 환불 키 없음) → 자동 재시도 중단, 운영자가 PG 콘솔에서 수동 환불 (LDP-97) |
+> | 🆕 `UNKNOWN_MANUAL_REQUIRED` | 결과 불명 결제를 24시간 안에 확정하지 못함 → 자동 조회 중단, 운영자가 PG 콘솔에서 확인 (LDP-97) |
 
 ### 6.1 ⚠️ `POST /api/payments` — 결제 요청 (제거 예정)
 인증 필요(User).
@@ -1639,7 +1659,7 @@ curl --request GET \
 }
 ```
 
-> `status`는 6장 머리의 7종입니다. 승인 전(`PROCESSING` 등) 결제는 `approvalNumber`, `paidAt`이 빈 문자열(`""`)로 내려옵니다.
+> `status`는 6장 머리의 9종입니다. 승인 전(`PROCESSING` 등) 결제는 `approvalNumber`, `paidAt`이 빈 문자열(`""`)로 내려옵니다.
 
 | 필드 | 설명 |
 |---|---|
@@ -1688,10 +1708,10 @@ payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_ou
 
 | `eventType` | 발생 시점 | booking-service 처리 |
 |---|---|---|
-| `PAYMENT_APPROVED` | 결제 승인 | 예약 `PENDING_PAYMENT` → `RESERVED`, 시도 `SUCCEEDED` |
+| `PAYMENT_APPROVED` | 결제 승인 | 예약 `PENDING_PAYMENT` → `RESERVED`, 시도 `SUCCEEDED`. 🆕 예약이 이미 끝났으면(취소·만료·결제 실패) `pending_refunds`에 남기고 환불 요청 워커가 자동 환불 (LDP-97) |
 | `PAYMENT_FAILED` | 결제 거절 (`retryable` 포함) | 시도 `FAILED`. 재시도 불가면 예약 → `PAYMENT_FAILED`, 재고 반환 |
 | `PAYMENT_REFUNDED` | 환불 완료 | 예약은 이미 `CANCELLED`. 환불 완료만 기록 |
-| `PAYMENT_REFUND_FAILED` | 환불 실패 | 알람 (결제 쪽 대사 배치가 재시도) |
+| `PAYMENT_REFUND_FAILED` | 환불 실패 | 기록만 (결제 쪽 대사 배치가 간격을 늘려 재시도, 10번 실패하면 결제 상태 `REFUND_MANUAL_REQUIRED` — 예약 쪽으로 따로 이벤트를 보내지 않음) |
 
 **페이로드 예시**
 ```json
@@ -1731,8 +1751,8 @@ payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_ou
 | 구간 | 규칙 |
 |---|---|
 | 기록 | 결제 상태 변경과 `payment_outbox` INSERT를 **한 트랜잭션**으로 (결과는 저장됐는데 이벤트가 사라지는 일 방지) |
-| 발행 | 발행기가 0.5초마다 미발행 행을 `FOR UPDATE SKIP LOCKED`로 가져가 전송 → `published_at` 기록. 전송 실패 시 그 묶음은 멈추고 다음 주기에 다시(같은 예약의 순서 유지) |
-| 수신 | booking-service가 롱 폴링으로 받아 `payment_result_inbox` 기록 + 예약·시도 상태 변경을 한 트랜잭션으로. 성공한 메시지만 큐에서 삭제 |
+| 발행 | 🆕 발행기가 0.5초마다 미발행 행을 짧은 트랜잭션에서 맡고(`locked_until` lease 30초) 바로 커밋 → **트랜잭션 밖에서** `SendMessageBatch`(최대 10건)로 전송 → 성공한 행만 `published_at` 기록. 같은 예약에 앞선 미발행 이벤트가 있으면 가져가지 않아 결제 서버가 여러 대여도 예약별 순서 유지. 보내지 못한 건은 3초 뒤 다시 (LDP-97) |
+| 수신 | booking-service가 롱 폴링으로 받아 `payment_result_inbox` 기록 + 예약·시도 상태 변경을 한 트랜잭션으로. 성공한 메시지만 큐에서 삭제. 🆕 만료·취소된 예약에 승인이 오면 환불은 직접 부르지 않고 같은 트랜잭션에 `pending_refunds`만 남김 → 환불 요청 워커가 요청 (결제 서버가 느려도 수신이 밀리지 않음, LDP-97) |
 | 중복 | 같은 `eventId`가 다시 오면 inbox UNIQUE로 건너뜀 |
 | 실패 | 처리 실패 시 지우지 않음 → 30초 뒤 재전송, **5번** 받아도 실패하면 DLQ(`payment-result-dlq.fifo`)로 이동 |
 | 로컬 | ElasticMQ(SQS 호환)로 같은 큐 이름·설정 사용 (`docker-compose.yml`의 `elasticmq`) |
@@ -1805,11 +1825,11 @@ curl --request GET \
 | 401 | Unauthorized | 토큰 없음/만료, 비밀번호 불일치 |
 | 403 | Forbidden | 본인 소유 아님, 관리자 권한 없음 |
 | 404 | Not Found | 존재하지 않는 리소스(회원/호텔/객실/예약/결제) |
-| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약), 🆕 결제 마감 경과·결제 시도 5회 초과·금액 불일치, 🆕 방 번호 중복·점검 거절·호실 배정 충돌 (5.13) |
+| 409 | Conflict | 이미 처리된 상태(중복 결제, 이미 취소된 예약), 🆕 결제 마감 경과·결제 시도 5회 초과·금액 불일치, 🆕 방 번호 중복·점검 거절·호실 배정 충돌 (5.13), 🆕 끝난 예약 취소 재요청 시 환불 상태 안내 (5.6) |
 | 429 | Too Many Requests | 챗봇 메시지 전송 제한(IP당 분당 10회) |
 | 500 | Internal Server Error | 마이크로서비스 간 통신 장애 등 |
 | 502 | Bad Gateway | PG 서버 호출/승인 실패 |
-| 🆕 503 | Service Unavailable | 결제 준비·승인 중 서버 간 통신 장애 (`PAYMENT_SERVICE_UNAVAILABLE`, 재시도 가능), 🆕 호실 관리·배정 중 통신 장애 (5.13) |
+| 🆕 503 | Service Unavailable | 결제 준비·승인 중 서버 간 통신 장애 (`PAYMENT_SERVICE_UNAVAILABLE`, 재시도 가능), 🆕 호실 관리·배정 중 통신 장애 (5.13), 🆕 환불 상태 확인 실패 (5.6) |
 
 ---
 
@@ -1822,6 +1842,9 @@ curl --request GET \
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
 - ~~🆕 대사 배치 — `UNKNOWN` 결제를 토스 조회로 확정, `REFUND_FAILED` 자동 재시도~~ → LDP-97에서 구현 (5.6·5.9·6장 반영)
+- 🆕 토스 웹훅 도입 후 대사 배치 기준 완화(예: 10분 이상 된 건, 5분 간격) — 웹훅 DLQ·오류 알람을 먼저 갖춘 뒤 (LDP-97 후속)
+- 🆕 수동 처리 상태(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED`)를 PG 콘솔에서 처리한 뒤 DB 상태를 정리하는 절차 (LDP-97 후속)
+- 🆕 프론트의 환불 상태 안내 위치 — 끝난 예약에는 취소 버튼이 없어 5.6 재요청 응답을 볼 수 없음. 결제 상세(6.5)에서 수동 처리 상태를 안내할지 (LDP-97 후속)
 - ~~🆕 만료 배치 — `paymentDueAt`이 지난 `PENDING_PAYMENT` → `EXPIRED` + 재고 반환~~ → LDP-92에서 구현 (1분 간격, 결제 확인 중 보류, 만료 후 승인 시 자동 환불)
 - 🆕 관리자 판매 중지 REST API 공개 여부 (현재 gRPC `SetRoomAvailability`만 있음, 4.11)
 - 🆕 관리자 대시보드 점유율 분모: 객실 수 대신 보유 수량(`totalCount`) 합계 사용 (5.4)

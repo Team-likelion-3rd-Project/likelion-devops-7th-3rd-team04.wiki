@@ -223,6 +223,16 @@ erDiagram
     datetime received_at
     datetime processed_at "NULL = 미처리"
   }
+  pending_refunds {
+    int reservation_id PK, FK "🆕 V11 예약당 1줄"
+    varchar reason "CANCELLED / APPROVED_AFTER_CLOSE"
+    int attempts "결제 서비스 호출 실패 횟수"
+    datetime next_attempt_at "다음 요청 시각 (lease로도 씀)"
+    varchar last_error "NULL 가능"
+    datetime completed_at "결제 서비스가 받음, NULL = 아직"
+    datetime created_at
+    datetime updated_at
+  }
 
   hotels ||--o{ room_types : "RESTRICT"
   room_types ||--o{ rooms : "RESTRICT"
@@ -234,6 +244,7 @@ erDiagram
   reservations ||--o{ payment_attempts : "RESTRICT"
   reservations ||--o{ payment_result_inbox : "RESTRICT"
   payment_attempts |o--o{ payment_result_inbox : "RESTRICT"
+  reservations ||--o| pending_refunds : "RESTRICT"
 
   users ||..o| credentials : "참조"
   admins ||..o| admin_credentials : "참조"
@@ -284,10 +295,12 @@ erDiagram
     varchar approval_number "NULL 가능"
     int amount
     varchar payment_method
-    enum status "✏️ 대문자 7종"
+    enum status "✏️ 대문자 9종 (🆕 V4 수동 처리 2종)"
     int approved_reservation_id UK "🆕 생성 컬럼, uk_approved_reservation"
     char refund_idempotency_key UK "🆕 NULL 가능"
     json raw_response "🆕 PG 응답 원본"
+    int reconcile_attempts "🆕 V4 대사 배치 조회 횟수"
+    datetime next_reconcile_at "🆕 V4 대사 배치 다음 조회 시각, NULL 가능"
     datetime paid_at "승인 시각 (기존 이름 유지)"
     datetime refunded_at "🆕 NULL 가능"
     datetime createdAt
@@ -301,6 +314,7 @@ erDiagram
     json payload
     datetime created_at
     datetime published_at "NULL = 미발행"
+    datetime locked_until "🆕 V4 발행기 lease, NULL 가능"
   }
   pg_webhook_inbox {
     bigint inbox_id PK "🆕"
@@ -397,15 +411,20 @@ stateDiagram-v2
   UNKNOWN --> FAILED: PG 조회 (대사 배치)
   APPROVED --> REFUND_REQUESTED: 환불 요청
   REFUND_REQUESTED --> REFUNDED: 토스 취소 성공
-  REFUND_REQUESTED --> REFUND_FAILED: 실패 (대사 배치 재시도·알람)
+  REFUND_REQUESTED --> REFUND_FAILED: 실패 (대사 배치가 간격을 늘려 재시도)
   REFUND_FAILED --> REFUNDED: 재시도 성공
+  REFUND_FAILED --> REFUND_MANUAL_REQUIRED: 10회 실패·환불 키 없음
+  UNKNOWN --> UNKNOWN_MANUAL_REQUIRED: 24시간 안에 확정 못 함
+  PROCESSING --> UNKNOWN_MANUAL_REQUIRED: 24시간 안에 확정 못 함
 ```
 
 > **결제 대사 배치** (✅ LDP-97, `payment-service/src/reconciliation/payment-reconciliation.service.ts`)
-> - 1분 간격(`RECONCILIATION_INTERVAL_SECONDS`, 0이면 끔). (`status`, `updatedAt`) Index로 대상을 찾고, 시간 비교는 DB 시계(`NOW()`)로 합니다.
+> - 1분 간격(`RECONCILIATION_INTERVAL_SECONDS`, 0이면 끔). (`status`, `updatedAt`)·(`status`, `next_reconcile_at`) Index로 대상을 찾고, 시간 비교는 DB 시계(`NOW()`)로 합니다.
 > - ① `UNKNOWN`·`PROCESSING`이 2분 넘게 그대로면 PG(토스·pg-mock)에 **결제 번호(`payment_key`)로 조회** → 승인 완료면 `APPROVED` + `PAYMENT_APPROVED`, 실패로 끝남·PG에 없음·취소됨이면 `FAILED` + `PAYMENT_FAILED`, 진행 중·조회 실패면 다음에 다시. 토스는 승인 요청을 처음 기록할 때부터 결제 번호를 저장합니다(LDP-97).
 > - 결제 번호가 없는 건은 확정하지 않고 처음 발견할 때 알람 — PG 콘솔에서 주문번호로 확인합니다.
-> - ② `REFUND_FAILED`(2분 뒤)와 10분 넘게 멈춘 `REFUND_REQUESTED`를 **처음 정한 환불 키 그대로** 다시 취소 요청 → PG가 한 번만 환불. `raw_response.refundAttempts`가 10이 되면 자동 재시도를 멈추고 알람.
+> - 🆕 확정하지 못한 건은 **간격을 늘려** 다시 조회합니다: 2·4·8·16·32·60분, 이후 60분마다(`reconcile_attempts`·`next_reconcile_at`). **24시간** 안에 확정하지 못하면 `UNKNOWN_MANUAL_REQUIRED`로 옮기고 자동 조회를 멈춥니다(운영자가 PG 콘솔에서 확인).
+> - ② `REFUND_FAILED`와 10분 넘게 멈춘 `REFUND_REQUESTED`를 **처음 정한 환불 키 그대로** 다시 취소 요청 → PG가 한 번만 환불. 🆕 재시도 간격도 2분부터 두 배씩(최대 1시간) 늘려, 토스 장애가 길어도 10번을 약 5시간에 걸쳐 씁니다. `raw_response.refundAttempts`가 10이 되거나 환불 키가 없으면 🆕 `REFUND_MANUAL_REQUIRED`로 옮겨 자동 재시도를 멈춥니다(알림 없이 상태로만 남김, 10-22 결정).
+> - 🆕 실행 보호: PG는 최대 4건까지 동시에 부르고, PG 호출이 5번 연달아 실패하거나 실행이 45초를 넘으면 이번 실행을 멈춥니다. 남은 건은 다음 실행에서 처리합니다. 결제 DB 커넥션 풀은 `PAYMENT_DB_POOL_SIZE`(기본 10).
 > - 여러 대가 떠 있으면 `GET_LOCK`을 잡은 한 대만 돌고, 상태 변경은 모두 조건부라 겹쳐도 한 번만 반영됩니다.
 
 | 2차 값 | 3차 값 |
@@ -413,6 +432,7 @@ stateDiagram-v2
 | `paid` | `APPROVED` |
 | `refunded` | `REFUNDED` |
 | - | 🆕 `PROCESSING`, `FAILED`, `UNKNOWN`, `REFUND_REQUESTED`, `REFUND_FAILED` |
+| - | 🆕 `REFUND_MANUAL_REQUIRED`, `UNKNOWN_MANUAL_REQUIRED` (결제 V4, LDP-97) — 자동 처리를 멈추고 운영자가 PG 콘솔에서 처리 |
 
 ### 결제 시도 `payment_attempts.status`
 `REQUESTED` → `SUCCEEDED` 또는 `FAILED`
@@ -487,11 +507,11 @@ sequenceDiagram
 
 | `payment_result_inbox.event_type` | `reservations` | `payment_attempts` |
 |---|---|---|
-| `PAYMENT_APPROVED` | `PENDING_PAYMENT` → `RESERVED` | `SUCCEEDED` |
+| `PAYMENT_APPROVED` | `PENDING_PAYMENT` → `RESERVED`. 🆕 예약이 이미 끝났으면(취소·만료·결제 실패) 같은 트랜잭션에 `pending_refunds` 기록 → 환불 요청 워커가 자동 환불 | `SUCCEEDED` |
 | `PAYMENT_FAILED` (재시도 가능) | 그대로 | `FAILED` |
 | `PAYMENT_FAILED` (재시도 불가) | `PENDING_PAYMENT` → `PAYMENT_FAILED`, 재고 반환 | `FAILED` |
 | `PAYMENT_REFUNDED` | 이미 `CANCELLED`. 환불 완료만 기록 | - |
-| `PAYMENT_REFUND_FAILED` | 알람 (결제 쪽 대사 배치가 재시도) | - |
+| `PAYMENT_REFUND_FAILED` | 기록만 (결제 쪽 대사 배치가 간격을 늘려 재시도, 한도 초과 시 `REFUND_MANUAL_REQUIRED`로 수동 처리) | - |
 
 ### 테이블이 쓰이는 곳
 
@@ -504,18 +524,23 @@ sequenceDiagram
 | 이벤트 중복 수신 | `payment_result_inbox.event_id` UNIQUE | 1번만 반영됨 |
 | 웹훅 중복·가짜 웹훅 | `pg_webhook_inbox.pg_event_key` UNIQUE + 토스 조회 재확인 | 1번만 반영, 가짜는 반영 안 됨 |
 | 환불 요청 재시도 | `payments.refund_idempotency_key` UNIQUE | 환불 1번 |
+| 🆕 환불 요청 유실 (결제 서버 응답 없음 등) | `pending_refunds` (예약 상태 변경과 같은 트랜잭션) → 환불 요청 워커가 전달될 때까지 재시도 | 취소됐는데 환불 요청이 빠짐 |
 | 결제 마감(`payment_due_at`) 경과 | `reservations(status, payment_due_at)` 조회 → 결제 서버 확인 (결제 진행 중이면 보류) | `EXPIRED`, 재고 반환 |
 | 🆕 연장 예약의 원래 예약 조회·함께 취소 | `reservations.linked_reservation_id` (FK) | 연장분만 남는 예약 |
 
 ### 환불 (요청은 PrivateLink, 결과는 SQS)
 1. 손님 본인 또는 직원 취소 → booking: `PENDING_PAYMENT`·`RESERVED` → `CANCELLED` (조건부), 재고 반환(`booked_count` −1). 직원 취소면 `cancelled_by_admin_id`·`cancel_reason` 기록, 연결된 연장 예약도 함께 취소. 환불은 **전액**
+   - 🆕 취소와 `pending_refunds`("환불 필요") 기록을 **한 트랜잭션**으로 묶습니다 (LDP-97)
 2. booking → 결제: PrivateLink로 요청 (환불용 멱등 키 — 예약 ID로 항상 같은 값을 만들어 취소가 두 번 와도 환불 1번, #41)
+   - 🆕 취소 직후 한 번 바로 요청하고, 실패하면(응답 없음·기한 15초 초과) **환불 요청 워커**가 10초마다 확인해 30초부터 두 배씩(최대 1시간) 간격으로 다시 요청합니다(`REFUND_REQUEST_INTERVAL_SECONDS`). 결제 서비스가 받으면 `completed_at` 기록
 3. 결제: `APPROVED` → `REFUND_REQUESTED` (조건부)
 4. 결제 → 토스 취소 API (멱등 키)
 5. 한 트랜잭션: `REFUNDED`(또는 `REFUND_FAILED`) + `payment_outbox`
 6. 결제결과 큐 → booking `payment_result_inbox`
 
-> 승인된 결제가 없으면(결제 전 취소) 3~6은 일어나지 않습니다. `REFUND_FAILED`는 같은 환불 키로 다시 요청하면 재시도되며, 자동 재시도는 대사 배치가 맡습니다 (✅ LDP-97, 아래 "결제 대사 배치").
+> 승인된 결제가 없으면(결제 전 취소) 3~6은 일어나지 않습니다. `REFUND_FAILED`는 같은 환불 키로 다시 요청하면 재시도되며, 자동 재시도는 대사 배치가 맡습니다 (✅ LDP-97, 위 "결제 대사 배치").
+>
+> 🆕 이미 끝난 예약(취소·만료·결제 실패)에 손님이 취소를 다시 요청하면 결제 쪽 환불 상태를 확인해 409로 알려 줍니다: `REFUND_MANUAL_REQUIRED`(결제사·고객센터 문의 안내) / `ALREADY_REFUNDED` / `REFUND_IN_PROGRESS` / `ALREADY_CANCELLED`(결제 없음). 결제 서버 호출 실패는 503 `PAYMENT_SERVICE_UNAVAILABLE` (API 명세 5.6).
 
 ## 테이블 정의
 
@@ -548,25 +573,27 @@ sequenceDiagram
 | `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations (FK), `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
 | 🆕 `payment_attempts` | `attempt_id` | `reservation_id` → reservations (FK) | 결제 시도별 기록. 시도마다 새 `pg_order_id`를 써서 재시도해도 토스 주문번호가 충돌하지 않음 |
 | 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations (FK), `attempt_id` → payment_attempts (FK) | SQS로 받은 결과 기록. `event_id` UNIQUE |
+| 🆕 `pending_refunds` | `reservation_id` | `reservation_id` → reservations (FK) | 환불 요청 대기열 (메인 V11, LDP-97). 취소·"예약이 끝난 뒤 승인"이 예약 상태 변경과 같은 트랜잭션으로 남기고, 환불 요청 워커가 결제 서비스에 전달될 때까지 재시도 |
 
 ### 결제 (payment-service · 결제 DB)
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| ✏️ `payments` | `paymentId` | `reservation_id`, `user_id` (FK 없음, 다른 DB) | 멱등 키, 상태 7종, 승인 건 UNIQUE, PG 응답 원본 |
-| 🆕 `payment_outbox` | `event_id` | `payment_id` → payments (FK) | 상태 변경과 같은 트랜잭션에서 INSERT. 발행기가 `FOR UPDATE SKIP LOCKED`로 가져가서 보낸 뒤 `published_at`을 기록 |
+| ✏️ `payments` | `paymentId` | `reservation_id`, `user_id` (FK 없음, 다른 DB) | 멱등 키, 상태 9종, 승인 건 UNIQUE, PG 응답 원본. 🆕 `reconcile_attempts`·`next_reconcile_at`(대사 배치 재조회, 결제 V4) |
+| 🆕 `payment_outbox` | `event_id` | `payment_id` → payments (FK) | 상태 변경과 같은 트랜잭션에서 INSERT. 🆕 발행기가 짧은 트랜잭션에서 `locked_until`(lease, 30초)만 찍고 커밋 → **트랜잭션 밖에서** `SendMessageBatch`(최대 10건) → 성공한 행만 `published_at` 기록. 같은 예약에 앞선 미발행 이벤트가 있으면 가져가지 않음(예약별 순서) (결제 V4, LDP-97) |
 | 🆕 `pg_webhook_inbox` | `inbox_id` | 없음 | 웹훅 원본 기록. `pg_event_key` UNIQUE |
 
 **승인 건 UNIQUE (`uk_approved_reservation`) 예시 (MariaDB 10.5)**
 ```sql
 ALTER TABLE payments
   ADD COLUMN approved_reservation_id INT AS (
-    IF(status IN ('APPROVED','REFUND_REQUESTED','REFUND_FAILED','REFUNDED'), reservation_id, NULL)
+    IF(status IN ('APPROVED','REFUND_REQUESTED','REFUND_FAILED','REFUNDED','REFUND_MANUAL_REQUIRED'), reservation_id, NULL)
   ) PERSISTENT,
   ADD UNIQUE KEY uk_approved_reservation (approved_reservation_id);
 ```
 - 실패한 결제(`FAILED`)는 NULL이 되어 여러 건이 허용됩니다.
 - 승인된 결제만 예약당 1건으로 제한됩니다.
+- 🆕 결제 V4에서 `REFUND_MANUAL_REQUIRED`를 추가했습니다(돈이 빠진 채 남은 결제). `UNKNOWN_MANUAL_REQUIRED`는 돈이 빠졌는지 모르는 상태라 넣지 않습니다.
 
 ## FK · Index
 
@@ -585,6 +612,7 @@ ALTER TABLE payments
 | 9 | 결제 | `payment_outbox.payment_id` → `payments.paymentId` | RESTRICT | 발행 이력 보존 | ✅ 결제 V3 (#35) |
 | 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | ✅ 메인 V9 (#182) |
 | 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | ✅ 메인 V9 (#182) |
+| 🆕 12 | 메인 | `pending_refunds.reservation_id` → `reservations.reservationId` | RESTRICT | 환불 요청 대기열 (예약은 금전 기록이라 삭제하지 않음) | ✅ 메인 V11 (#236) |
 
 FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`
 
@@ -604,7 +632,10 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payments` | UNIQUE `uk_approved_reservation` | 예약당 승인 결제 1건 |
 | `payments` | (`reservation_id`), (`user_id`) | 예약별·회원별 조회 |
 | `payments` | (`status`, `updatedAt`) | 대사 배치 (오래된 `PROCESSING`·`UNKNOWN`·`REFUND_*`) — ✅ 결제 V2, 사용 LDP-97 |
+| `payments` | 🆕 (`status`, `next_reconcile_at`) | 대사 배치가 다시 볼 때가 된 건 조회 (✅ 결제 V4, LDP-97) |
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
+| `payment_outbox` | 🆕 (`reservation_id`, `published_at`, `created_at`) | 같은 예약의 앞선 미발행 이벤트 확인 — 예약별 발행 순서 (✅ 결제 V4, LDP-97) |
+| 🆕 `pending_refunds` | (`completed_at`, `next_attempt_at`) | 환불 요청 워커가 요청할 때가 된 건 조회 (✅ 메인 V11, LDP-97) |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
@@ -622,7 +653,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 ## 마이그레이션
 
-**현재 (2026-10-16):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 V8, 결제 DB는 V3까지 적용되어 있습니다.
+**현재 (2026-10-23):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V11**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -668,6 +699,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V8 | ✅ `rooms.total_count`(보유 수량), `room_availabilities.booked_count`(예약 수) 추가, `is_available` = 판매 중지 전용 (#109, PR #132) |
 | V9 | ✅ LDP-82·83 확정 구조: `rooms` → `room_types` 이름 변경(객실 종류 컬럼 `room_type_id`), 실제 호실 `rooms` 생성(FK 10, UNIQUE (`hotel_id`, `room_number`)), `reservations`에 `room_type_id` 이름 변경·`room_id`(배정 호실)·`linked_reservation_id`(FK 11)·`created_by_admin_id`·`created_by_admin_name`·`cancelled_by_admin_id`·`cancel_reason` 추가, CHECK `total_count >= 0`. 시드가 보유 수량만큼 호실을 만들어 `total_count` = ACTIVE 호실 수로 맞춤 (#168, PR #182) |
 | V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191) |
+| V11 | ✅ `pending_refunds`(환불 요청 대기열) 생성 — PK `reservation_id`, FK 12, (`completed_at`, `next_attempt_at`) Index (LDP-97, #236) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
@@ -690,6 +722,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V1 | ✅ `payments` 생성 (2차 구조). 메인 DB 데이터 이전은 생략 — 결제 DB를 만드는 시점에 결제 데이터가 쌓인 환경이 없음 |
 | V2 | ✅ `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
 | V3 | ✅ `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
+| V4 | ✅ `payments.status`에 `REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 추가(9종), `approved_reservation_id` 생성 컬럼·UNIQUE 다시 만들기(`REFUND_MANUAL_REQUIRED` 포함), `reconcile_attempts`·`next_reconcile_at` + (`status`, `next_reconcile_at`) Index, `payment_outbox.locked_until` + (`reservation_id`, `published_at`, `created_at`) Index (LDP-97, #236). ⚠️ 생성 컬럼·UNIQUE를 지웠다 다시 만드는 몇 초 동안 "예약당 승인 1건" 제약이 풀리므로 운영은 결제가 적은 시간대에 적용 |
 
 > 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`, `reservations(reservationId)`)을 써야 합니다.
 
@@ -718,7 +751,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 **결정 사항 (2026-10-13)**
 - **DB 계정:** 앱은 root를 쓰지 않습니다. 메인 DB는 앱 전용 계정 `hotel_app`, 결제는 전용 계정 `payment_app` + 별도 DB `payment_db`(#35 적용). 메인 DB를 서비스별 계정으로 더 나누는 것은 후순위입니다.
-- **`uk_approved_reservation` 포함 상태:** `APPROVED`, `REFUND_REQUESTED`, `REFUND_FAILED`, `REFUNDED` 4개 (#35 적용)
+- **`uk_approved_reservation` 포함 상태:** `APPROVED`, `REFUND_REQUESTED`, `REFUND_FAILED`, `REFUNDED` 4개 (#35 적용) → 🆕 `REFUND_MANUAL_REQUIRED` 추가 5개 (결제 V4, 10-22)
 - **Flyway·스키마 관리 담당:** 백엔드(김좌형)
 - **캐시 저장소:** Redis → Valkey
 
@@ -730,9 +763,14 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 - **취소:** 손님은 본인 예약만, 직원은 모든 예약. 직원 취소는 취소 직원·사유 기록. 환불은 전액 (LDP-83)
 - **회원 탈퇴:** 이용 예정 예약이 있으면 탈퇴 거절 (LDP-83)
 
+**결정 사항 (2026-10-22)**
+- **결제 수동 처리 상태:** 자동 재시도·조회로 끝나지 않은 결제는 `REFUND_MANUAL_REQUIRED`(환불 10회 실패)·`UNKNOWN_MANUAL_REQUIRED`(24시간 미확정)로 옮겨 자동 처리를 멈춘다. 관리자 알림 시스템은 만들지 않고 **상태로만 남긴다**. 손님이 끝난 예약에 취소를 다시 요청하면 응답으로 안내한다 (LDP-97, #236)
+- **환불 요청 유실 방지:** 예약 쪽은 환불을 직접 부르지 않고 `pending_refunds`에 남긴 뒤 워커가 전달될 때까지 재시도한다 (LDP-97)
+
 **확인 필요** (프로젝트를 진행하면서 정하고, ERD 보완은 새 Issue로 진행)
 - [x] 실제 DB 컬럼 이름과 타입을 `SHOW CREATE TABLE`로 대조 → 10-15 로컬 DB(V1~V5)로 확인, 모두 일치. V6~V8은 PR마다 임시 DB에 Flyway 적용 후 컬럼 확인(10-15 · 10-16)
-- [ ] `pg_webhook_inbox`·`payment_outbox`의 보존 기간과 정리(삭제) 정책
+- [ ] `pg_webhook_inbox`·`payment_outbox`·🆕 `pending_refunds`(완료 건)의 보존 기간과 정리(삭제) 정책
+- [ ] 🆕 수동 처리 상태(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED`)를 PG 콘솔에서 처리한 뒤 DB 상태를 정리하는 절차
 
 **후보 (3차 범위 미정)**
 - `notices` (공지사항, F23·F24): 2차 설계에는 있었지만 구현되지 않음. 프론트 공지 화면은 빈 placeholder
