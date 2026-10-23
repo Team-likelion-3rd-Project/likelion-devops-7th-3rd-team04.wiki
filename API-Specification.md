@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 관리자 목록 조건·페이지 — 예약 목록 `page`·`size`·`hotelId`·`status`·`keyword`·`linkedTo`(5.1), 회원 목록 `page`·`size`·`keyword`(3.1), 응답에 `total`. 조건이 없으면 예전과 같은 전체 목록 — LDP-136
 > - 2026-10-23: 🆕 api-gateway 요청 본문 최대 크기 20MB → 1MB, 넘으면 413 (공통 규칙·8장) — LDP-134
 > - 2026-10-23: 🆕 결제 응답에 `refundedAt`(환불 완료 시각) 추가(6.3·6.5) — 예약 취소 결과 화면의 환불 진행 상황 표시용 — LDP-139
 > - 2026-10-23: 🆕 끝난 예약 환불 재요청은 실패한 환불(`REFUND_FAILED`)을 다시 시도하지 않고 상태만 안내 — 손님 연타로 대사 배치 재시도 간격을 건너뛰지 않게(5.6) — LDP-137
@@ -274,12 +275,18 @@ curl --request PATCH \
 
 ## 3. UserService API
 
-### 3.1 `GET /api/users` — 전체 회원 목록 조회
-인증 필요(Admin).
+### 3.1 `GET /api/users` — 회원 목록 조회
+인증 필요(Admin). 🆕 조건·페이지 (LDP-136) — **아무 조건도 없으면 예전처럼 전체**(가입 순), `page`를 주면 그 페이지만(최근 가입 순).
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `page` | number | X | 페이지 (1부터). 생략하면 페이지를 나누지 않음 |
+| `size` | number | X | 한 페이지 개수 (기본 20, 최대 100) |
+| `keyword` | string | X | 이름·이메일·연락처에 들어 있는 글자 (최대 100자) |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/users" \
+  --url "http://localhost:3000/api/users?page=1&size=20&keyword=홍길동" \
   --header "Authorization: Bearer <adminAccessToken>"
 ```
 
@@ -295,9 +302,12 @@ curl --request GET \
       "role": "USER",
       "status": "ACTIVE"
     }
-  ]
+  ],
+  "total": 1
 }
 ```
+
+> 🆕 `total` = 조건에 맞는 전체 회원 수 (페이지와 무관). 화면의 "전체 N명 · M페이지" 계산용. 조건이 잘못되면(예: `size=500`) 400.
 
 ---
 
@@ -925,12 +935,21 @@ curl --request POST \
 
 ## 5. BookingService API
 
-### 5.1 `GET /api/bookings` — 전체 예약 목록
-인증 필요(Admin).
+### 5.1 `GET /api/bookings` — 예약 목록 (관리자)
+인증 필요(Admin). 🆕 조건·페이지 (LDP-136) — **아무 조건도 없으면 예전처럼 전체**. 최신순.
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `page` | number | X | 페이지 (1부터). 생략하면 조건에 맞는 전체 |
+| `size` | number | X | 한 페이지 개수 (기본 20, 최대 100) |
+| `hotelId` | number | X | 지점 |
+| `status` | string | X | 예약 상태, 쉼표로 여러 개 (예: 진행 중 = `PENDING_PAYMENT,RESERVED`) |
+| `keyword` | string | X | 예약번호(숫자) 또는 회원 이름·이메일·연락처 일부. 회원은 user-service에서 먼저 찾고(최대 500명), 그 회원들의 예약을 고른다 |
+| `linkedTo` | number | X | 이 예약과 그 연장 예약만 — 연장 묶음은 같은 페이지에 없을 수 있어 따로 조회한다 |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/bookings" \
+  --url "http://localhost:3000/api/bookings?page=1&size=20&hotelId=1&status=PENDING_PAYMENT,RESERVED&keyword=홍길동" \
   --header "Authorization: Bearer <adminAccessToken>"
 ```
 
@@ -953,9 +972,12 @@ curl --request GET \
       "roomUnitId": 3,
       "roomNumber": "203"
     }
-  ]
+  ],
+  "total": 37
 }
 ```
+
+> 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 회원 검색·예약 조회 서비스 장애는 503 `USER_SERVICE_UNAVAILABLE`·`BOOKING_SERVICE_UNAVAILABLE`.
 
 **예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11, 5.14~5.16 공통)**
 
