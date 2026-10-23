@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-10-23: 🆕 결제 응답에 `refundedAt`(환불 완료 시각) 추가(6.3·6.5) — 예약 취소 결과 화면의 환불 진행 상황 표시용 — LDP-139
 > - 2026-10-23: 🆕 끝난 예약 환불 재요청은 실패한 환불(`REFUND_FAILED`)을 다시 시도하지 않고 상태만 안내 — 손님 연타로 대사 배치 재시도 간격을 건너뛰지 않게(5.6) — LDP-137
 > - 2026-10-23: 🆕 결제 대사 배치 보강 — 결제 상태 9종(`REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 수동 처리 상태 추가, 6장), 재조회·환불 재시도 간격 늘리기(2분→최대 1시간)·결과 불명 24시간 기한, 환불 요청 대기열(`pending_refunds`)로 환불 요청 유실 방지, 끝난 예약에 취소를 다시 요청하면 환불 상태를 409 `code`로 안내(5.6), Outbox 발행 방식(6.6) — LDP-97 #236
 > - 2026-10-22: 🆕 결제 응답에 `receiptUrl`(토스 영수증 주소) 추가, 간편결제는 `paymentMethod`를 `간편결제 · 토스페이`처럼 기록·승인 번호는 카드 결제만(6.3·6.5), 토스 결제위젯 연동 완료에 따라 `customerKey`는 비회원 키(ANONYMOUS)로 결정(9장) — LDP-124
@@ -1654,7 +1655,8 @@ curl --request GET \
       "status": "APPROVED",
       "paidAt": "2026-08-16T10:00:03Z",
       "userId": 1,
-      "receiptUrl": "https://dashboard.tosspayments.com/receipt/redirection?transactionId=..."
+      "receiptUrl": "https://dashboard.tosspayments.com/receipt/redirection?transactionId=...",
+      "refundedAt": ""
     }
   ]
 }
@@ -1667,6 +1669,7 @@ curl --request GET \
 | `paymentMethod` | 🆕 토스 결제 수단. 카드면 `카드`, 간편결제면 `간편결제 · 토스페이`처럼 어느 간편결제인지까지 (LDP-124). MOCK은 `CARD` |
 | `approvalNumber` | 카드 승인 번호. **카드 결제에만 있고** 간편결제(토스페이 등)는 토스 응답에 카드 정보가 없어 빈 문자열 |
 | `receiptUrl` | 🆕 토스 영수증 주소 — 결제·취소 내역 확인용(새 창으로 열기). 환불 뒤에도 같은 주소. MOCK·승인 전 결제는 빈 문자열 (LDP-124) |
+| `refundedAt` | 🆕 환불 완료 시각 (ISO 8601) — 취소 결과 화면의 "환불일시". 환불 전이면 빈 문자열 (LDP-139) |
 
 ---
 
