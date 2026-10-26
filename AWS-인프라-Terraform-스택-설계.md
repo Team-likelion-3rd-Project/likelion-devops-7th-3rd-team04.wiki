@@ -336,13 +336,14 @@ bootstrap                                  🔒 최초 1회
 ## 7. EKS 전환 대비
 
 전환할 때 바뀌는 스택을 **`70-main-cluster-*` 와 `80-main-edge` 두 개로 제한** 하는 것이 목표입니다.
+진행 순서, 구성 결정과 이유는 [EKS 전환 계획](EKS-전환-계획) 에 정리합니다.
 
 | 지금 (kubeadm) | EKS 전환 후 | 미리 해둘 것 |
 |---|---|---|
-| `70-main-cluster-kubeadm`: CP EC2, 내부 NLB, 워커 ASG | `72-main-cluster-eks`: EKS + Managed Node Group (`71` 은 `71-payment-link` 가 사용) | 두 스택을 나란히 띄워 두고 트래픽을 옮기는 블루/그린 전환 |
+| `70-main-cluster-kubeadm`: CP EC2, 내부 NLB, 워커 ASG | `72-main-cluster-eks`: EKS + Managed Node Group (`71` 은 `71-payment-link` 가 사용) | 두 스택을 나란히 띄우고 `80` 리스너 가중치로 트래픽을 옮기는 블루/그린 전환 |
 | CP 서브넷, CP SG | 필요 없음 | `20-network`, `30-security` 에서 CP 리소스를 변수 하나로 켜고 끔 |
 | 자체 IRSA (S3 OIDC) | EKS Pod Identity | 파드 IAM 권한 정책을 모듈로 분리해 두고 신뢰 정책만 교체 |
-| `80-main-edge` 가 ALB 와 Target Group (NodePort) 관리 | AWS Load Balancer Controller 가 Ingress 로 ALB 생성 | WAF·인증서는 edge 스택에 남기고 ALB 부분만 교체 |
+| `80-main-edge` 가 ALB 와 Target Group (instance, NodePort) 관리 | `80` 이 ALB 와 ip 타입 Target Group 을 계속 관리하고, AWS Load Balancer Controller 는 TargetGroupBinding 으로 파드 IP 만 등록 | ALB · WAF · 인증서 · Route53 은 `80` 에 그대로 두고 Target Group 만 추가 |
 | 서브넷 태그 없음 | `kubernetes.io/role/elb`, `kubernetes.io/role/internal-elb` 필요 | `modules/vpc` 에 서브넷 태그 변수를 미리 열어 둠 |
 
 다른 스택(data, payment, messaging, cicd, observability)은 **클러스터 종류를 몰라도 되게** 작성합니다.
