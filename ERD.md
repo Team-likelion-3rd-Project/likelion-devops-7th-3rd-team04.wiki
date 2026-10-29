@@ -3,7 +3,7 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29) · 지점별 공지 V14 #384 (LDP-188, 2026-10-29)
 > **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로, 그리고 LDP-83의 예약 칸 추가는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
@@ -125,6 +125,7 @@ erDiagram
     varchar title "200자"
     text body "일반 텍스트"
     enum category "NOTICE / EVENT / MAINTENANCE"
+    int hotel_id FK "🆕 V14 대상 지점, NULL = 전체 공지"
     tinyint is_pinned "중요 고정"
     int created_by_admin_id "admins 참조, FK 없음, seed는 NULL"
     datetime created_at
@@ -257,6 +258,7 @@ erDiagram
   reservations ||--o{ payment_result_inbox : "RESTRICT"
   payment_attempts |o--o{ payment_result_inbox : "RESTRICT"
   reservations ||--o| pending_refunds : "RESTRICT"
+  hotels |o--o{ notices : "RESTRICT (지점 공지)"
 
   users ||..o| credentials : "참조"
   admins ||..o| admin_credentials : "참조"
@@ -578,7 +580,7 @@ sequenceDiagram
 | ✏️ `room_images` | `imageId` | `room_type_id` → room_types (FK) | ✏️ 파일은 저장소(MinIO · S3), DB에는 `object_key`(경로)만 저장 (LDP-82, 기존 `image_base64` 삭제) |
 | `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
 | `room_availabilities` | (`room_type_id`, `date`) 복합 PK | `room_type_id` → room_types (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `room_types.total_count - booked_count` (V8 #132, 이름 LDP-82) |
-| 🆕 `notices` | `notice_id` | `created_by_admin_id` (FK 없음, admins는 user-service) | 공지사항 (메인 V12, LDP-147). 분류 `NOTICE`/`EVENT`/`MAINTENANCE`, 중요 고정 `is_pinned`. 관리자 작성·수정·삭제(실제 삭제), 고객은 로그인 없이 조회. Index (`is_pinned`, `created_at`) = 고정 먼저·최신순 목록 |
+| 🆕 `notices` | `notice_id` | `created_by_admin_id` (FK 없음, admins는 user-service) | 공지사항 (메인 V12, LDP-147). 분류 `NOTICE`/`EVENT`/`MAINTENANCE`, 중요 고정 `is_pinned`. 관리자 작성·수정·삭제(실제 삭제), 고객은 로그인 없이 조회. Index (`is_pinned`, `created_at`) = 고정 먼저·최신순 목록. 🆕 V14 대상 지점 `hotel_id` (NULL = 전체 공지, 본사만 작성) — 지점 관리자는 자기 지점 공지만 작성·수정·삭제, 지점 화면에는 그 지점 공지 + 전체 공지가 보임 (LDP-188) |
 
 ### 예약 (booking-service)
 
@@ -628,6 +630,7 @@ ALTER TABLE payments
 | 🆕 10 | 메인 | `rooms.room_type_id` → `room_types.room_type_id` | RESTRICT | 호실이 남은 객실 종류는 삭제 불가 (배정된 예약이 엉키지 않게) | ✅ 메인 V9 (#182) |
 | 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | ✅ 메인 V9 (#182) |
 | 🆕 12 | 메인 | `pending_refunds.reservation_id` → `reservations.reservationId` | RESTRICT | 환불 요청 대기열 (예약은 금전 기록이라 삭제하지 않음) | ✅ 메인 V11 (#236) |
+| 🆕 13 | 메인 | `notices.hotel_id` → `hotels.hotelId` | RESTRICT | 지점 공지가 남은 호텔은 삭제 불가 (둘 다 hotel-service 소유) | ✅ 메인 V14 (#384) |
 
 FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`, 🆕 `admins.hotelId` (hotels는 hotel-service 소유)
 
@@ -670,7 +673,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 ## 마이그레이션
 
-**현재 (2026-10-29):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V13**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-10-29):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V14**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -719,6 +722,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V11 | ✅ `pending_refunds`(환불 요청 대기열) 생성 — PK `reservation_id`, FK 12, (`completed_at`, `next_attempt_at`) Index (LDP-97, #236) |
 | V12 | ✅ `notices`(공지사항) 생성 — (`is_pinned`, `created_at`) Index. 첫 공지 6건은 seed가 비어 있을 때만 (LDP-147) |
 | V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
+| V14 | ✅ `notices`에 `hotel_id`(대상 지점, NULL = 전체 공지) 추가, FK 13 `fk_notices_hotel`(RESTRICT, FK가 Index 생성). 기존 공지는 전체 공지로 그대로 둠 (LDP-188, #384, PR #386) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
