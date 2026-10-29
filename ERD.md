@@ -3,7 +3,7 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29)
 > **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로, 그리고 LDP-83의 예약 칸 추가는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
@@ -101,6 +101,8 @@ erDiagram
     varchar name
     varchar department "NULL 가능"
     varchar position "NULL 가능"
+    int hotelId "🆕 V13 소속 지점, hotels 참조, FK 없음, 본사는 NULL"
+    enum adminRole "🆕 V13 SUPER·MANAGER·STAFF"
     datetime createdAt
     datetime updatedAt
   }
@@ -265,6 +267,7 @@ erDiagram
   facilities ||..o{ reservation_facilities : "참조"
   users ||..o| deleted_user : "탈퇴 시 복사"
   admins |o..o{ notices : "참조 (작성 직원)"
+  hotels |o..o{ admins : "참조 (소속 지점, 본사는 NULL)"
 ```
 
 ### 🆕 객실 구조 이름 대응 (LDP-82)
@@ -561,7 +564,7 @@ sequenceDiagram
 |---|---|---|---|---|
 | `users` | user | `id` | `email` | `status=INACTIVE`가 되면 `deleted_user`로 옮기고 삭제 |
 | `deleted_user` | user | `id` | - | 탈퇴 회원 백업. `original_id` = 탈퇴 전 `users.id` |
-| `admins` | user | `id` | `email` | 고객 `users`와 별개 테이블 |
+| `admins` | user | `id` | `email` | 고객 `users`와 별개 테이블. 🆕 V13 소속 지점 `hotelId`·직급 `adminRole` — `SUPER` 본사(전 지점, 회원·계정·공통 공지) / `MANAGER` 지점 관리자(자기 지점 예약·호실 배정·호텔·객실·지점 공지) / `STAFF` 직원(자기 지점 예약·호실 배정만). 로그인 토큰(JWT)에 담기고 api-gateway가 검사 (LDP-176·178) |
 | `credentials` | auth | `id` | `userId` | 비밀번호 해시. 회원 1명당 1개 |
 | `admin_credentials` | auth | `id` | `adminId` | 관리자 비밀번호 해시 |
 
@@ -626,7 +629,7 @@ ALTER TABLE payments
 | 🆕 11 | 메인 | `reservations.linked_reservation_id` → `reservations.reservationId` | RESTRICT | 연장 예약이 가리키는 원래 예약 (같은 테이블 자기 참조, NULL 허용) | ✅ 메인 V9 (#182) |
 | 🆕 12 | 메인 | `pending_refunds.reservation_id` → `reservations.reservationId` | RESTRICT | 환불 요청 대기열 (예약은 금전 기록이라 삭제하지 않음) | ✅ 메인 V11 (#236) |
 
-FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`
+FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`, 🆕 `admins.hotelId` (hotels는 hotel-service 소유)
 
 ### Index
 
@@ -649,23 +652,25 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | `payment_outbox` | 🆕 (`reservation_id`, `published_at`, `created_at`) | 같은 예약의 앞선 미발행 이벤트 확인 — 예약별 발행 순서 (✅ 결제 V4, LDP-97) |
 | 🆕 `pending_refunds` | (`completed_at`, `next_attempt_at`) | 환불 요청 워커가 요청할 때가 된 건 조회 (✅ 메인 V11, LDP-97) |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
+| 🆕 `admins` | `idx_admins_hotel` (`hotelId`) | 지점별 관리자 조회 (✅ 메인 V13, LDP-176) |
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
 > Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
 
-### 🆕 CHECK 제약 (메인 V8)
+### 🆕 CHECK 제약 (메인 V8 · V13)
 
 | 테이블 | 제약 | 조건 | 막아 주는 것 |
 |---|---|---|---|
 | `room_types` (V8 실제 DB는 `rooms`) | `chk_rooms_total_count` | `total_count >= 1` → ✏️ **`>= 0`** (LDP-82) | 보유 수량 음수. 보유 수량 = ACTIVE 호실 수라서, 호실을 아직 등록하지 않은 객실 종류는 0이 될 수 있음 |
 | `room_availabilities` | `chk_room_availabilities_booked_count` | `booked_count >= 0` | 취소가 중복 반영돼 예약 수가 음수가 되는 것 |
+| 🆕 `admins` | `chk_admins_role_hotel` | (`adminRole = 'SUPER'` AND `hotelId IS NULL`) OR (`adminRole <> 'SUPER'` AND `hotelId IS NOT NULL`) | 본사 계정에 지점이 붙거나, 지점 관리자·직원에 지점이 빠지는 것 (✅ 메인 V13) |
 
 `booked_count <= total_count`는 두 테이블에 걸친 조건이라 DB 제약으로 걸 수 없어서, 예약할 때 행을 잠그고 코드에서 확인합니다.
 
 ## 마이그레이션
 
-**현재 (2026-10-23):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V12**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-10-29):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V13**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -713,6 +718,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191) |
 | V11 | ✅ `pending_refunds`(환불 요청 대기열) 생성 — PK `reservation_id`, FK 12, (`completed_at`, `next_attempt_at`) Index (LDP-97, #236) |
 | V12 | ✅ `notices`(공지사항) 생성 — (`is_pinned`, `created_at`) Index. 첫 공지 6건은 seed가 비어 있을 때만 (LDP-147) |
+| V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
