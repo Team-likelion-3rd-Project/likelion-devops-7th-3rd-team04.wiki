@@ -30,7 +30,7 @@ state 하나에 전부 넣으면(Terralith) plan 이 느려지고 작은 실수�
 ```
 infra/terraform/
 ├── modules/
-│   └── vpc/                       # 재사용 모듈 (VPC 3개가 같은 모듈 사용)
+│   └── vpc/                       # 재사용 모듈 (VPC 2개가 같은 모듈 사용)
 └── live/
     ├── bootstrap/                 🔒 state 버킷 (환경 공용이라 번호 없음, 로컬 state)
     └── prod/
@@ -44,7 +44,6 @@ infra/terraform/
         ├── 20-network/            🔁 ── 여기부터 매일 재생성
         ├── 21-observability-base/ 🔁
         ├── 30-security/           🔁
-        ├── 40-cicd/               🔁
         ├── 41-main-data/          🔁
         ├── 42-payment-data/       🔁
         ├── 43-messaging/          🔁
@@ -123,22 +122,21 @@ cd 20-network && terragrunt plan   # 스택 하나
 |---|---|---|
 | `bootstrap` | 🔒 | Terraform state S3 버킷 (버저닝, 암호화, HTTPS 강제) |
 | `10-global` | 🔒 | Route53 Hosted Zone · ACM 인증서 (`meomulm.click`, 루트 + 와일드카드), 자체 IRSA (OIDC 발급자 S3 + IAM OIDC Provider), 장기 로그 S3 (Object Lock), GitHub Actions OIDC Role (gitops → Parameter Store · KeyValueStore 갱신), 운영 알림 (SNS 토픽 `alerts` · `deploy`, 고객 관리형 KMS 키, AWS Chatbot → Slack, 알람 해소 EventBridge 규칙) |
-| `11-registry` | 🔒 | ECR 리포지토리 13개 (backend 서비스 8개 + main · payment migrations + seed + llm-service + n8n) + 빌드 캐시, 결제 서버 release Parameter Store (이미지 태그 + 비밀 아닌 설정 JSON), 서비스별 이미지 태그 Parameter Store |
-| `12-secrets` | 🔒 | 외부에서 발급한 비밀값 Secret 5개 (Runner Tailscale OAuth · GitLab 토큰, GitHub App 키, 토스 시크릿 키, 시드 관리자 계정), 토스 클라이언트 키 Parameter Store (공개 키라 String). 값은 스택 디렉터리 `.env`(gitignore) → ephemeral 변수 → write-only |
+| `11-registry` | 🔒 | ECR 리포지토리 13개 (backend 서비스 8개 + main · payment migrations + seed + llm-service + n8n), 결제 서버 release Parameter Store (이미지 태그 + 비밀 아닌 설정 JSON), 서비스별 이미지 태그 Parameter Store |
+| `12-secrets` | 🔒 | 외부에서 발급한 비밀값 Secret 4개 (GitHub App 키, 토스 시크릿 키, 시드 관리자 계정, Grafana admin 계정), 토스 클라이언트 키 Parameter Store (공개 키라 String). 값은 스택 디렉터리 `.env`(gitignore) → ephemeral 변수 → write-only |
 | `13-frontend` | 🔒 | 사이트 S3 · 객실 사진 S3, CloudFront 1개 (OAC 2개, 버전 경로 변환 Function + KeyValueStore), 루트 · `www` 레코드, 버전 전환 권한 (`10-global` GitHub Actions Role 에 KeyValueStore 갱신만) |
 | `14-gcp-llm` | 🔒 | GCP Workload Identity Pool · Provider (메인 클러스터 OIDC 발급자 신뢰), llm-service 서비스 계정 · Vertex AI 권한 |
 | `15-chatbot-vectors` | 🔒 | 챗봇 RAG 벡터 저장소 (S3 Vectors 버킷 · 인덱스) |
-| `20-network` | 🔁 | VPC 3개 (Main / Payment / Deployment, `modules/vpc`), 서브넷, IGW, NAT (`single_nat_gateway` 토글), 게이트웨이 엔드포인트 (Main S3 · DynamoDB, Payment · Deployment S3), Route53 Resolver DNS Firewall (결제 VPC), Network Firewall (결제 VPC egress, TLS SNI 허용 목록, `enable_payment_network_firewall` 토글), VPC Flow Logs (결제 VPC), 결제 app 서브넷 고정 IP 예약 대역 |
+| `20-network` | 🔁 | VPC 2개 (Main / Payment, `modules/vpc`), 서브넷, IGW, NAT (`single_nat_gateway` 토글), 게이트웨이 엔드포인트 (Main S3 · DynamoDB, Payment S3), Route53 Resolver DNS Firewall (결제 VPC), Network Firewall (결제 VPC egress, TLS SNI 허용 목록, `enable_payment_network_firewall` 토글), VPC Flow Logs (결제 VPC), 결제 app 서브넷 고정 IP 예약 대역 |
 | `21-observability-base` | 🔁 | 메인 클러스터 로그 그룹 (`/team04-hotel/prod/cluster/<네임스페이스>` · `other`) |
-| `30-security` | 🔁 | 스택 사이에서 참조되는 Security Group 13개와 SG 규칙 전체 |
-| `40-cicd` | 🔁 | GitLab Runner ASG 1대 (Deployment VPC, `m7g.large`), Runner IAM (ECR push `team04-hotel/*` · Runner Secret 조회 · 프론트 사이트 버킷 업로드), Ansible 부트스트랩 버킷 |
+| `30-security` | 🔁 | 스택 사이에서 참조되는 Security Group 12개와 SG 규칙 전체 |
 | `41-main-data` | 🔁 | Main RDS MariaDB (`db_multi_az` 기본 false, rc.3 에서 true), Valkey (기본 노드 1개, `valkey_num_nodes` 2 이상이면 Replica · 자동 장애 조치), Secrets Manager (접속 정보 · 앱 서명 키), DynamoDB 채팅 테이블 2개 |
 | `42-payment-data` | 🔁 | 결제 RDS MariaDB (`db_multi_az` 기본 false, rc.3 에서 true), Secrets Manager (접속 정보) |
 | `43-messaging` | 🔁 | SQS FIFO + DLQ (결제 → 메인 결제결과 큐), 큐 정책 |
 | `44-payment-endpoints` | 🔁 | 결제 VPC 인터페이스 엔드포인트 10종 (ECR api · dkr, SSM, ssmmessages, ec2messages, SQS, Secrets Manager, Logs, Auto Scaling, SNS), 엔드포인트 정책, S3 게이트웨이 엔드포인트 정책 |
-| `60-payment-app` | 🔁 | 결제 서버 ASG + Launch Template (AL2023 Graviton `t4g.small`, 기본 2대, pull agent 배포), 결제 서버 IAM Role, 내부 NLB + VPC Endpoint Service (PrivateLink 제공), 로그 그룹 (`app` · `deploy`) |
+| `60-payment-app` | 🔁 | 결제 서버 ASG + Launch Template (AL2023 x86_64 `t3a.small`, 기본 2대, pull agent 배포), 결제 서버 IAM Role, 내부 NLB + VPC Endpoint Service (PrivateLink 제공), 로그 그룹 (`app` · `deploy`) |
 | `61-payment-mock` | 🔁 | 부하 테스트용 pg-mock EC2 1대 (결제 app 서브넷 고정 IP, `enable_pg_mock` 토글), IAM Role |
-| `70-main-cluster-kubeadm` | 🔁 | Control Plane (AZ a · b · c 별 ASG 1대), 내부 NLB (6443), 워커 ASG (Graviton, user-data join, ELB 헬스체크), Ansible 묶음 S3 버킷, kubeadm 파라미터 (join-token · certificate-key · ca-cert-hash), 노드 IAM, 파드용 IAM Role (자체 IRSA), 워커 종료 drain 경로 (lifecycle hook · EventBridge · SQS → NTH) |
+| `70-main-cluster-kubeadm` | 🔁 | Control Plane (AZ a · b · c 별 ASG 1대), 내부 NLB (6443), 워커 ASG (amd64 `t3a.large`, user-data join, ELB 헬스체크), Ansible 묶음 S3 버킷, kubeadm 파라미터 (join-token · certificate-key · ca-cert-hash), 노드 IAM, 파드용 IAM Role (자체 IRSA), 워커 종료 drain 경로 (lifecycle hook · EventBridge · SQS → NTH) |
 | `71-payment-link` | 🔁 | 메인 VPC 결제 PrivateLink Interface Endpoint (소비자 ENI), private hosted zone `team04-hotel.internal` + 결제 고정 이름 레코드 |
 | `80-main-edge` | 🔁 | 인터넷용 ALB + WAF (rate limit · IP reputation · Common · Known bad inputs), Target Group (NodePort 30080), ASG attachment, `api.` 레코드 |
 | `90-observability-alarms` | 🔁 | CloudWatch 필수 알람 6개 (결제결과 DLQ, ALB 5xx 비율 · unhealthy, 결제 NLB unhealthy, 결제 배포 실패 · MOCK 배포), 결제 배포 로그 지표 필터 |
@@ -166,8 +164,8 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 
 | 대상 | 관리 도구 |
 |---|---|
-| kubeadm init / join, containerd, Calico, CCM, NTH, CP 교체 뒷정리 timer, GitOps pull 배포 agent 설치 | Ansible (`infra/ansible`, 노드 user-data 가 S3 묶음을 받아 실행) |
-| Traefik, cert-manager, pod-identity-webhook, External Secrets, backend, fluent-bit 등 클러스터 서비스 | GitOps pull 배포 agent (`gitops_sync`, gitops 레포 `envs/prod` = 모노레포 `infra/gitops/prod`, ArgoCD 도입 전) |
+| kubeadm init / join, containerd, Calico, CCM, NTH, CP 교체 뒷정리 timer, ArgoCD 설치 · root 앱(`prod-apps`) 생성 | Ansible (`infra/ansible`, 노드 user-data 가 S3 묶음을 받아 실행) |
+| Traefik, cert-manager, pod-identity-webhook, External Secrets, backend, fluent-bit 등 클러스터 서비스 | ArgoCD (root 앱이 gitops 레포 `main` 의 `envs/prod` root 차트 = 모노레포 `infra/gitops/prod` 를 렌더링해 앱별 Application 생성, `order` 순 sync-wave) |
 | 결제 서버 · pg-mock 컨테이너 | 인스턴스 안의 pull agent (Parameter Store release → ECR pull · Flyway · 교체) |
 | 프론트 버전 전환 | gitops GitHub Actions (`sync-frontend-version` → KeyValueStore) |
 
@@ -186,17 +184,16 @@ Terraform 은 **EC2 와 네트워크 계층까지만** 책임집니다. 클러�
 | `13-frontend` | 없음 (`10-global` Zone · 인증서는 도메인 이름으로 data 조회) | 사이트 URL, 사이트 버킷 이름, 사진 버킷 이름 · 공개 URL, KeyValueStore 이름, CloudFront 배포 ID |
 | `14-gcp-llm` | 없음 (OIDC 버킷 이름은 변수 기본값으로 `10-global` 과 맞춤) | GCP 프로젝트 번호, Pool · Provider 이름, audience, 서비스 계정 이메일, credential config (k8s 매니페스트에서 사용) |
 | `15-chatbot-vectors` | 없음 | 벡터 버킷 이름, 인덱스 이름 |
-| `20-network` | global → 로그 버킷 ARN · 이름 (Flow Logs · Network Firewall flow 로그) | VPC 별 객체 (`main` · `payment` · `deployment`): VPC ID · CIDR, 계층별 · AZ 별 서브넷 ID, 라우트 테이블 ID, NAT 공인 IP / 결제는 게이트웨이 엔드포인트 ID · app 고정 IP 대역 추가 |
+| `20-network` | global → 로그 버킷 ARN · 이름 (Flow Logs · Network Firewall flow 로그) | VPC 별 객체 (`main` · `payment`): VPC ID · CIDR, 계층별 · AZ 별 서브넷 ID, 라우트 테이블 ID, NAT 공인 IP / 결제는 게이트웨이 엔드포인트 ID · app 고정 IP 대역 추가 |
 | `21-observability-base` | 없음 | 클러스터 로그 그룹 이름 |
-| `30-security` | network → VPC ID 3개 | SG ID 전부 (`sg_ids`: Main ALB · 워커 · CP · 내부 NLB · DB · Valkey · PrivateLink ENI, 결제 NLB · 앱 · DB · VPCE · pg-mock, Runner) |
-| `40-cicd` | frontend → 사이트 버킷 이름 (빌드 업로드)<br>network → Deployment VPC<br>security → Runner SG<br>(12-secrets Secret · 11-registry 저장소는 이름 규칙으로 IAM ARN 생성 — 의존 없음) | Runner Role 이름, ASG 이름 |
+| `30-security` | network → VPC ID 2개 | SG ID 전부 (`sg_ids`: Main ALB · 워커 · CP · 내부 NLB · DB · Valkey · PrivateLink ENI, 결제 NLB · 앱 · DB · VPCE · pg-mock) |
 | `41-main-data` | network → Main DB 서브넷<br>security → Main DB SG, Valkey SG | RDS · Valkey endpoint · 포트, DB 이름, Secret 이름 (main_db · main_valkey · backend_app), DynamoDB 테이블 이름 |
 | `42-payment-data` | network → Payment DB 서브넷<br>security → 결제 DB SG<br>(결제 서버 Role 은 이름 규칙으로 Secret 정책에 넣음 — 의존 없음) | RDS endpoint · 포트, DB 이름, Secret 이름 |
 | `43-messaging` | 없음 (SQS 는 리전 리소스, 큐 정책은 Role 이름 규칙으로) | 큐 이름 (URL · ARN 은 받는 쪽이 이름으로 만듦) |
 | `44-payment-endpoints` | network → Payment VPC · App 서브넷 · S3 게이트웨이 엔드포인트 ID<br>security → VPCE SG | 없음 (`60` · `61` 은 순서만 의존 — 부팅 때 엔드포인트 사용) |
 | `60-payment-app` | global → 배포 알림 토픽 이름, 알림 KMS 키 ID<br>network → Payment VPC 객체<br>security → 결제 앱 SG, 결제 NLB SG<br>payment-data → Secret 이름 (부팅 때 마이그레이션하므로 RDS 가 먼저 있어야 함)<br>messaging → 큐 이름 (결제결과 발행)<br>payment-endpoints → 순서만<br>(ECR · release 파라미터 · 토스 Secret 은 이름 규칙으로 IAM ARN 생성 — 의존 없음) | **VPC endpoint service name**, gRPC 포트, ASG 이름, NLB · Target Group ARN suffix, 배포 로그 그룹 이름 |
 | `61-payment-mock` | network → Payment app-a 서브넷, 고정 IP 대역<br>security → pg-mock SG<br>payment-endpoints → 순서만 | pg-mock URL (결제 서버 `PG_MOCK_SERVICE_URL`) |
-| `70-main-cluster-kubeadm` | global → OIDC issuer URL · 버킷 이름 (자체 IRSA), 로그 버킷 이름 (Fluent Bit), 배포 알림 토픽 이름 · KMS 키 ID (gitops-sync)<br>frontend → 사진 버킷 이름 (hotel-service · seed 쓰기)<br>chatbot-vectors → 벡터 버킷 · 인덱스 이름 (llm-service 조회 · llm-ingest 쓰기)<br>network → Main VPC 객체<br>observability-base → 클러스터 로그 그룹 이름<br>security → 워커 SG, CP SG, 내부 NLB SG<br>main-data → Secret 이름 (ESO), DynamoDB 테이블 이름 (chat-bot-service)<br>messaging → 큐 이름 (booking-service 소비)<br>(ECR pull 은 워커 Role 이 `team04-hotel/*` 패턴으로 — registry 의존 없음) | kube-apiserver 내부 endpoint, CP ASG 이름, 워커 ASG 이름 |
+| `70-main-cluster-kubeadm` | global → OIDC issuer URL · 버킷 이름 (자체 IRSA), 로그 버킷 이름 (Fluent Bit), 배포 알림 토픽 이름 · KMS 키 ID (deploy-notify)<br>frontend → 사진 버킷 이름 (hotel-service · seed 쓰기)<br>chatbot-vectors → 벡터 버킷 · 인덱스 이름 (llm-service 조회 · llm-ingest 쓰기)<br>network → Main VPC 객체<br>observability-base → 클러스터 로그 그룹 이름<br>security → 워커 SG, CP SG, 내부 NLB SG<br>main-data → Secret 이름 (ESO), DynamoDB 테이블 이름 (chat-bot-service)<br>messaging → 큐 이름 (booking-service 소비)<br>(ECR pull 은 워커 Role 이 `team04-hotel/*` 패턴으로 — registry 의존 없음) | kube-apiserver 내부 endpoint, CP ASG 이름, 워커 ASG 이름 |
 | `71-payment-link` | network → Main VPC, 워커 서브넷 (결제 NLB 와 같은 AZ a · b)<br>security → PrivateLink ENI SG<br>payment-app → endpoint service name, gRPC 포트 | 결제 고정 주소 `payment.team04-hotel.internal:3004` (gitops `PAYMENT_SERVICE_HOST`) |
 | `80-main-edge` | global → 도메인 이름 · zone · 인증서 (`api.` 도메인, null 이면 HTTP 만), 로그 버킷 이름 (ALB 액세스 로그)<br>network → Main VPC 객체 (public 서브넷)<br>security → ALB SG<br>main-cluster → 워커 ASG 이름 | ALB DNS, API URL, ALB · Target Group ARN suffix |
 | `90-observability-alarms` | global → 알람 토픽 이름<br>messaging → 큐 이름<br>payment-app → NLB · Target Group ARN suffix, 배포 로그 그룹 이름<br>main-edge → ALB · Target Group ARN suffix | 없음 |
@@ -211,7 +208,6 @@ flowchart LR
   network[20-network]
   obs[21-observability-base]
   sec[30-security]
-  cicd[40-cicd]
   mdata[41-main-data]
   pdata[42-payment-data]
   msg[43-messaging]
@@ -224,10 +220,10 @@ flowchart LR
   alarms[90-observability-alarms]
 
   global --> network & papp & cluster & edge & alarms
-  fe --> cicd & cluster
+  fe --> cluster
   vec --> cluster
   network --> sec
-  sec --> cicd & mdata & pdata & pend & papp & mock & cluster & link & edge
+  sec --> mdata & pdata & pend & papp & mock & cluster & link & edge
   pend -. 순서 · 사설 DNS .-> papp & mock
   pdata --> papp
   msg --> papp & cluster & alarms
@@ -240,7 +236,7 @@ flowchart LR
 ```
 
 > `11-registry` · `12-secrets` 는 다른 스택이 이름 규칙으로만 참조해 그래프에서 뺐습니다. `14-gcp-llm` 은 다른 스택과 `dependency` 가 없습니다 (OIDC 버킷 이름을 변수 기본값으로 맞춤).
-> `network` 를 직접 참조하는 화살표(`40` · `41` · `42` · `44` · `60` · `61` · `70` · `71` · `80`)는 `security` 를 거치는 것으로 단순화했습니다.
+> `network` 를 직접 참조하는 화살표(`41` · `42` · `44` · `60` · `61` · `70` · `71` · `80`)는 `security` 를 거치는 것으로 단순화했습니다.
 
 ### 주요 의존 흐름
 
@@ -272,7 +268,7 @@ bootstrap                                                        🔒 최초 1�
 ─────────────────────────────── 매일 재생성 ───────────────────────────────
 20-network   21-observability-base
 30-security
-40-cicd   41-main-data   42-payment-data   43-messaging   44-payment-endpoints
+41-main-data   42-payment-data   43-messaging   44-payment-endpoints
 60-payment-app   61-payment-mock
 70-main-cluster-kubeadm   71-payment-link
 80-main-edge
@@ -285,7 +281,7 @@ bootstrap                                                        🔒 최초 1�
   - `10` · `11` · `13` · `14` · `15`: destroy 에서만 빠짐 (`actions = ["destroy"]`). plan · apply 에는 포함되어 변경이 있으면 함께 반영됩니다.
   - `12-secrets`: plan · apply · destroy 모두에서 빠짐 (`actions = ["all"]`, 값이 있어야 plan 할 수 있음).
   - `bootstrap` 은 `live/prod` 밖이라 `run --all` 대상이 아닙니다.
-- 일부만 올릴 때는 `--filter '<스택>...'`(그 스택과 의존 스택)로 고릅니다. 예: 결제 서버 · PrivateLink 검증은 `--filter './71-payment-link...' --filter './61-payment-mock...' --filter './70-main-cluster-kubeadm...'` (40 · 80 제외).
+- 일부만 올릴 때는 `--filter '<스택>...'`(그 스택과 의존 스택)로 고릅니다. 예: 결제 서버 · PrivateLink 검증은 `--filter './71-payment-link...' --filter './61-payment-mock...' --filter './70-main-cluster-kubeadm...'` (80 제외).
 
 ---
 
@@ -297,7 +293,7 @@ bootstrap                                                        🔒 최초 1�
 |---|---|
 | 워커 SG → Main DB SG 처럼 스택을 넘나드는 SG 참조 | SG 와 SG 규칙은 **`30-security` 에서만** 만든다 ([보안 그룹 계층 설계](보안-그룹-계층-설계)) |
 | 앱은 로그 그룹이 필요하고, 알람은 앱 리소스 이름이 필요함 | 수집 기반(`21-observability-base`)은 앞, 알람(`90-observability-alarms`)은 맨 뒤 |
-| 결제 서버(`60`)를 새 이미지로 바꾸려면 Runner(`40`)가 결제 리소스를 알아야 할 것처럼 보임 | Runner 에 결제 쪽 권한을 주지 않는다. 결제 서버가 Parameter Store release(`11-registry`)를 보고 스스로 갱신(pull agent)하고, release 는 gitops merge 후 GitHub Actions(OIDC)만 쓴다 |
+| 결제 서버(`60`)를 새 이미지로 바꾸려면 릴리스 주체(모노레포 `release.yml`)가 결제 리소스를 알아야 할 것처럼 보임 | 릴리스 Role 에 결제 쪽 권한을 주지 않는다. 결제 서버가 Parameter Store release(`11-registry`)를 보고 스스로 갱신(pull agent)하고, release 는 gitops merge 후 GitHub Actions(OIDC)만 쓴다 |
 | 인터페이스 엔드포인트는 SG 가 필요한데 SG 는 `30-security` 에서만 만들고, `20-network` 는 `30` 을 참조할 수 없음 | 엔드포인트를 **`44-payment-endpoints`** 로 분리 (SG 가 필요 없는 DNS Firewall 은 `20-network` 에 둠) |
 | SQS 큐 정책, ASG ↔ Target Group 연결, KeyValueStore 갱신 권한 | 두 리소스를 잇는 리소스(정책, attachment, association)는 **사용하는 쪽 스택** 에 둔다 (예: `13-frontend` 가 `10-global` Role 에 KeyValueStore 권한을 붙임) |
 | 🔁 스택이 매일 다시 만드는 Role 을 🔒 리소스 정책이 허용해야 함 (알림 토픽, Secret) | Role ARN principal 대신 고정 이름 + `aws:PrincipalArn` 조건으로 허용한다 (다시 만든 Role 은 내부 ID 가 달라짐) |
@@ -309,7 +305,7 @@ bootstrap                                                        🔒 최초 1�
 |---|---|---|
 | Secrets Manager | `recovery_window_in_days = 0` | 복구 대기 기간 때문에 같은 이름으로 다시 만들 때 충돌 |
 | RDS | `skip_final_snapshot = true`, `deletion_protection = false` | destroy 실패 방지 |
-| 재생성 계층의 S3 (`40` · `70` Ansible 묶음 버킷), Route53 private zone (`71`) | `force_destroy = true` | 객체 · 레코드가 남아 있으면 destroy 실패 |
+| 재생성 계층의 S3 (`70` Ansible 묶음 버킷), Route53 private zone (`71`) | `force_destroy = true` | 객체 · 레코드가 남아 있으면 destroy 실패 |
 | NAT Gateway | `single_nat_gateway` (VPC 당 1개) | 개발 기간 비용 절감 |
 | Network Firewall | `enable_payment_network_firewall` (기본 false, rc.3 전에 true) | 엔드포인트 시간당 비용 절감 |
 | 🔒 상시 유지 리소스 | `prevent_destroy = true` | 실수로 지우는 것 방지 |
@@ -386,7 +382,7 @@ bootstrap                                                        🔒 최초 1�
 | `80-main-edge` 가 ALB 와 Target Group (instance, NodePort) 관리 | `80` 이 ALB 와 ip 타입 Target Group 을 계속 관리하고, AWS Load Balancer Controller 는 TargetGroupBinding 으로 파드 IP 만 등록 | ALB · WAF · 인증서 · Route53 은 `80` 에 그대로 두고 Target Group 만 추가 |
 | 서브넷 태그 없음 | `kubernetes.io/role/elb`, `kubernetes.io/role/internal-elb` 필요 | `20-network` 의 `main_public_subnet_tags` · `main_worker_subnet_tags` 변수 (구현됨) |
 
-다른 스택(data, payment, messaging, cicd, observability)은 **클러스터 종류를 몰라도 되게** 작성합니다.
+다른 스택(data, payment, messaging, observability)은 **클러스터 종류를 몰라도 되게** 작성합니다.
 `71-payment-link` 도 클러스터가 아니라 Main VPC · 워커 서브넷 · 워커 SG 만 참조하므로 전환해도 그대로입니다 (EKS 노드 SG 가 바뀌면 M13 출처만 조정).
 클러스터에서 받는 값은 워커 SG ID, 노드 / 파드 Role ARN 으로 제한합니다.
 
@@ -403,5 +399,5 @@ bootstrap                                                        🔒 최초 1�
 5. `30-security`
 6. **수직 경로 하나 완성:** `70-main-cluster-kubeadm` (최소 구성) → `80-main-edge` 까지 연결해 ALB → 워커 NodePort 요청 확인
 7. 매일 재생성 시작 (apply / destroy 소요 시간, 실패 사례 기록)
-8. 확장: `41-main-data` → `43-messaging` → `40-cicd` (`12-secrets` 포함) → `42-payment-data` · `44-payment-endpoints` → `60-payment-app` · `61-payment-mock` · `71-payment-link` → `13-frontend` → `14-gcp-llm` · `15-chatbot-vectors` → `21-observability-base` · `90-observability-alarms`
+8. 확장: `41-main-data` → `43-messaging` → `40-cicd` (`12-secrets` 포함, LDP-191 에서 제거) → `42-payment-data` · `44-payment-endpoints` → `60-payment-app` · `61-payment-mock` · `71-payment-link` → `13-frontend` → `14-gcp-llm` · `15-chatbot-vectors` → `21-observability-base` · `90-observability-alarms`
 9. `70` 운영 자동화: CP 교체 자동화, 워커 수명주기 (drain · Node 정리 · 헬스체크)
