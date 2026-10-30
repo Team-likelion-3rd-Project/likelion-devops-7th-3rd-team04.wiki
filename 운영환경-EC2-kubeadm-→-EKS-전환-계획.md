@@ -37,14 +37,14 @@ etcd 쿼럼 복구와 백업은 kubeadm 에서 일부러 구현하지 않고 전
 
 | # | 단계 | 바뀌는 것 | 주요 작업 | 상태 |
 |---|---|---|---|---|
-| 1 | OS · 아키텍처 통일 | arm64 → **amd64** (Ubuntu 22.04 유지) | 개발 환경에서 검증한 이미지를 그대로 승격 배포. 운영용 arm64 별도 빌드 제거. 인스턴스 `t4g` → `t3a` | 예정 |
-| 2 | K8s 버전 | 1.33 → **1.35** | `kube_version`, CCM 이미지 태그 변경. 올리기 전 제거된 API 점검 (kubent · pluto) | 예정 |
-| 3 | ArgoCD 도입 | 자체 `gitops_sync` agent → **ArgoCD** (kubeadm 위에서) | 계정 ID 주입, 배포 결과 알림, gitops-sync 권한 이전 | 예정 |
+| 1 | OS · 아키텍처 통일 | arm64 → **amd64** (Ubuntu 22.04 유지) | 개발 환경에서 검증한 이미지를 그대로 승격 배포. 운영용 arm64 별도 빌드 제거. 인스턴스 `t4g` → `t3a` | 완료 (LDP-173, #350) |
+| 2 | K8s 버전 | 1.33 → **1.35** | `kube_version`, CCM 이미지 태그 변경. 올리기 전 제거된 API 점검 (kubent · pluto) | 완료 (LDP-166, #344) |
+| 3 | ArgoCD 도입 | 자체 `gitops_sync` agent → **ArgoCD** (kubeadm 위에서) | 계정 ID 주입, 배포 결과 알림, gitops-sync 권한 이전 | 완료 (LDP-166, #344) |
 | 4 | EKS 스택 구현 | 플랫폼 | `72-main-cluster-eks` ([4장](#4-eks-구성)) | 예정 |
 | 5 | 블루/그린 전환 · 정리 | 트래픽 | ALB 가중치 이동 후 `70` · 관련 Ansible 역할 · 자체 OIDC 제거 | 예정 |
 
 ### 단계 3 을 EKS 보다 먼저 하는 이유
-- ArgoCD 정의(ApplicationSet, root app)를 Git 에 **한 벌** 두고 `70` · `72` 가 같이 씁니다. 블루/그린 기간에 두 클러스터의 차이는 클러스터별 values 뿐입니다.
+- ArgoCD 정의(root 앱 `prod-apps` + gitops `envs/prod` root Helm 차트, app-of-apps)를 Git 에 **한 벌** 두고 `70` · `72` 가 같이 씁니다. 블루/그린 기간에 두 클러스터의 차이는 클러스터별 values 뿐입니다.
 - 배포 도구 교체를 kubeadm 위에서 먼저 검증하면, EKS 전환 중 문제가 배포 방식 탓인지 플랫폼 탓인지 구분할 수 있습니다.
 - 설치 방식만 클러스터별로 다릅니다. kubeadm 은 Ansible(`argocd` 역할 재사용), EKS 는 Terraform helm provider 가 설치합니다.
 
@@ -64,7 +64,7 @@ etcd 쿼럼 복구와 백업은 kubeadm 에서 일부러 구현하지 않고 전
 
 | 항목 | kubeadm (현재) | EKS | 이유 |
 |---|---|---|---|
-| 버전 | 1.33 | **1.35** | 아래 [버전 선택](#버전-선택) |
+| 버전 | 1.35 (단계 2 완료) | **1.35** | 아래 [버전 선택](#버전-선택) |
 | Control Plane | EC2 3대 + 내부 NLB | AWS 관리 | etcd · CP 운영 부담 제거 |
 | 노드 | Ubuntu 22.04, ASG | **AL2023 amd64, Managed Node Group** | 이미지 호환은 CPU 아키텍처만 같으면 됨. EKS 에서는 Ansible 이 노드를 다루지 않아 OS 를 맞출 이유가 없음 |
 | 인스턴스 | 워커 `t3a.large` × 2 (단계 1 이후) | **`t3a.large` × 2 (최대 4), unlimited 명시** | [6장](#6-인스턴스-타입-근거) |
@@ -110,7 +110,7 @@ kubeadm 도 단계 2 에서 1.35 로 먼저 올려, EKS 와 같은 버전에서 
 
 - EKS 의 IRSA 는 클러스터마다 OIDC 발급자 URL 이 새로 생깁니다. 매일 재생성하면 OIDC Provider 와 모든 Role 의 신뢰 정책이 매일 바뀝니다.
 - Pod Identity 는 신뢰 대상이 `pods.eks.amazonaws.com` 로 고정이고, 파드와 Role 의 연결은 namespace / ServiceAccount 단위 association 입니다.
-- 권한 정책(booking, hotel, chat-bot, llm, fluent-bit, gitops-sync 등)은 **모듈로 분리해 `70` · `72` 가 같이 쓰고**, 신뢰 정책만 다르게 둡니다.
+- 권한 정책(booking, hotel, chat-bot, llm, fluent-bit, deploy-notify 등)은 **모듈로 분리해 `70` · `72` 가 같이 쓰고**, 신뢰 정책만 다르게 둡니다.
 - `10-global` 의 자체 OIDC(S3 discovery 문서, IAM OIDC Provider)는 `70` 이 쓰는 동안 유지하고, 단계 5 에서 제거합니다. 쓰지 않는 신뢰 진입점을 남기지 않기 위해서입니다.
 
 ### 진입점: TargetGroupBinding
@@ -201,7 +201,7 @@ launch template 에 `cpu_credits = "unlimited"` 를 명시합니다.
 
 | 항목 | 선택지 | 결정 시점 |
 |---|---|---|
-| 배포 결과 SNS 알림 | ① ArgoCD Notifications webhook → Lambda → SNS ② PostSync / SyncFail hook Job 이 SNS 발행 | 단계 3 |
+| 배포 결과 SNS 알림 | **결정 (단계 3)**: ② 계열. 성공은 root PostSync hook Job, 실패는 CronJob `deploy-notify-watch`(1분, root Failed · Error 감지)가 SNS 발행. SyncFail hook 은 시간 제한 · 수동 종료 sync 에서 실행되지 않아 CronJob 으로 대체 | 단계 3 (완료) |
 | 병행 기간 CronJob 중복 실행 | 한쪽 클러스터만 활성화하는 values 토글 등 | 단계 4 |
 | 인스턴스 가격 | Pricing API 로 재확인 | 단계 1 |
 
