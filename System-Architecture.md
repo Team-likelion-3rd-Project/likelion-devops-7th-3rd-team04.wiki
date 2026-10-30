@@ -23,7 +23,6 @@
 | --- | --- |
 | GitHub Actions → GitLab (미러 push) | Tailscale 임시 노드 (`tag:ci`) |
 | Runner → GitLab, 노드 → Registry | Tailscale Users를 통해 같은 Overlay 네트워크에 속하므로 직접 경로 |
-| AWS Runner → GitLab | Tailscale ephemeral 노드 (`tag:ci-runner`, GitLab 443 만) |
 | 개발자 → kubectl, DB 관리 | Tailscale |
 | 파드 → DB VM, 노드 간 통신 | Tailnet (kubelet `node-ip`를 Tailnet IP로 고정) |
 | chat-bot-service → GCP llm-service | 인터넷 (HTTPS, WIF 인증) |
@@ -33,7 +32,7 @@
 - 각 pod들은 10.0.0.0/16 대역의 네트워크 주소를 가지게 됩니다.
 
 ### 클라우드 (AWS · EC2 + kubeadm)
-- 역할별로 VPC 3개(Main · Payment · Deployment)를 분리해 구성합니다.
+- 역할별로 VPC 2개(Main · Payment)를 분리해 구성합니다.
 - VPC 간 Peering이나 Transit Gateway 없이, 메인 → 결제 호출만 PrivateLink로 허용합니다.
 - 연결 경로
 
@@ -49,14 +48,14 @@
 | 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
 | 결제 → 토스 API | Network Firewall (TLS SNI `api.tosspayments.com`만 허용) → NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
 | 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유), S3는 게이트웨이 엔드포인트 |
-| 메인 · Deployment → AWS 서비스 | NAT GW, S3(공통) · DynamoDB(메인)는 게이트웨이 엔드포인트 |
+| 메인 → AWS 서비스 | NAT GW, S3 · DynamoDB는 게이트웨이 엔드포인트 |
 | chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
-| 온프레미스 GitLab → Runner | Tailscale (Runner가 NAT 경유로 Job polling) |
-| Runner → ECR | AWS Runner 에서 kaniko 로 직접 빌드 → ECR push (arm64, Runner Role · ecr-login)
-| 메인 클러스터 배포 | ArgoCD가 GitHub gitops 브랜치 (`aws-prod` 태그) pull |
+| 이미지 · 프론트 릴리스 | 모노레포 main GitHub Actions (`release.yml`, OIDC 릴리스 Role) → develop에서 검증한 GHCR 이미지를 ECR로 복사 · 프론트 빌드를 S3 `releases/<SHA>/`에 업로드 → gitops 릴리스 PR |
+| 메인 클러스터 배포 | ArgoCD root 앱(`prod-apps`)이 GitHub gitops 레포 `main` 브랜치의 `envs/prod`를 pull (릴리스 PR merge 후 반영) |
 | 메인 워커 → ECR | kubelet ecr-credential-provider (워커 Role, team04-hotel/* pull 만, imagePullSecret 없음) |
-| 결제 서버 배포 | Runner → Parameter Store 태그 기록 → SSM Run Command (Flyway) → ASG Instance Refresh |
-| 지표 · 추적 · 로그 | ADOT Collector → CloudWatch · Managed Prometheus · X-Ray (결제는 엔드포인트, 나머지는 NAT 경유) |
+| 결제 서버 배포 | gitops merge → GitHub Actions (OIDC) → Parameter Store release 기록 → 결제 서버 pull agent가 읽어 Flyway · 교체 |
+| 로그 | 메인: Fluent Bit → CloudWatch Logs · S3 로그 버킷 / 결제: docker awslogs → CloudWatch Logs (Logs 인터페이스 엔드포인트) |
+| 지표 | 메인: 클러스터 안 kube-prometheus-stack / 결제: Alloy → Managed Prometheus (APS 인터페이스 엔드포인트), 메인 Grafana가 SigV4로 조회 / RDS · Valkey: CloudWatch |
 
 - 모든 노드는 Private Subnet에 배치되어 퍼블릭 IP 없이 VPC 대역의 사설 IP를 가지게 됩니다.
 - 외부에서 들어오는 진입점은 CloudFront, ALB, API Gateway 세 곳뿐입니다.
@@ -70,14 +69,13 @@
   - VPC 엔드포인트 · S3 게이트웨이 · 결제 DB는 VPC 내부 경로라 Network Firewall을 거치지 않습니다.
   - 로그: alert → CloudWatch Logs, flow → 로그 버킷 `network-firewall/`
   - 한계: SNI는 클라이언트가 보내는 값이라, 허용 도메인 이름을 SNI에 넣고 다른 IP로 접속하면 통과합니다(TLS inspection 미도입).
-  - 메인 · Deployment VPC egress는 검사하지 않습니다. 검사 대상 VPC가 늘거나 결제 ↔ 메인 양방향 연결이 필요해지면 Transit Gateway + Inspection VPC를 검토합니다.
+  - 메인 VPC egress는 검사하지 않습니다. 검사 대상 VPC가 늘거나 결제 ↔ 메인 양방향 연결이 필요해지면 Transit Gateway + Inspection VPC를 검토합니다.
 - 가용 영역 배치 · 주소 대역
 
 | VPC | CIDR | AZ | 구성 |
 | --- | --- | --- | --- |
 | Main | 10.10.0.0/16 | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
 | Payment | 10.20.0.0/16 | a · b | payment-service ASG, NAT, Network Firewall 엔드포인트, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
-| Deployment | 10.30.0.0/16 | a | GitLab Runner, NAT (단일 AZ) |
 
 | VPC | 서브넷 | AZ | CIDR | 라우팅 |
 | --- | --- | --- | --- | --- |
@@ -90,8 +88,6 @@
 | Payment | lb | a · b | 10.20.4.0/24 · 10.20.5.0/24 | Network Firewall → NAT |
 | Payment | app | a · b | 10.20.8.0/24 · 10.20.9.0/24 | Network Firewall → NAT |
 | Payment | db | a · b | 10.20.12.0/24 · 10.20.13.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
-| Deployment | public | a | 10.30.0.0/24 | IGW |
-| Deployment | runner | a | 10.30.4.0/24 | NAT |
 
 - VPC CIDR은 서로, 그리고 Pod(10.0.0.0/16) · Service(10.96.0.0/12) · Tailscale(100.64.0.0/10) · 온프레미스(192.168.0.0/16) 대역과 겹치지 않게 잡았습니다.
 - worker 서브넷은 EKS 전환 시 VPC CNI가 파드에 VPC IP를 직접 할당하는 것을 대비해 /19로 크게 잡았습니다.
@@ -106,10 +102,9 @@
 
 | 구분 | 위치 | 인스턴스 | 수량 | 역할 |
 | --- | --- | --- | --- | --- |
-| 컨트롤 플레인 | Main · Private CP Subnet (AZ a · b · c) | `t4g.medium` | 3 | kube-apiserver, etcd (스택형) |
-| 워커 노드 | Main · Private Worker Subnet (AZ a · b) | `t4g.large` (Graviton) | 2 (ASG) | 메인 서비스 6개 파드, ArgoCD, ESO |
-| payment-service | Payment · Private App Subnet (AZ a · b) | `t3.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
-| GitLab Runner | Deployment · Private Runner Subnet (AZ a) | `t4g.medium (Graviton, ASG 1대)` | 1 | CI/CD Job 실행 (Tailscale 등록) |
+| 컨트롤 플레인 | Main · Private CP Subnet (AZ a · b · c) | `t3a.medium` | 3 | kube-apiserver, etcd (스택형) |
+| 워커 노드 | Main · Private Worker Subnet (AZ a · b) | `t3a.large` (amd64) | 2 (ASG) | 메인 서비스 6개 파드, ArgoCD, ESO |
+| payment-service | Payment · Private App Subnet (AZ a · b) | `t3a.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
 | Lambda | Webhook (VPC 밖) | 서버리스 | - | 토스 웹훅 수신 후 SQS 적재, 즉시 200 응답 |
 
 - 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다.
@@ -120,7 +115,8 @@
 - CNI는 Calico(VXLAN)를 사용합니다.
 - 파드는 ESO(External Secrets Operator)로 Secrets Manager의 값을 Kubernetes Secret으로 동기화합니다.
 - 파드의 AWS 권한은 자체 IRSA(공개 S3에 OIDC 발급자 · JWKS 게시, IAM OIDC provider 등록)로 부여합니다. 같은 OIDC로 GCP WIF 인증도 처리합니다.
-- payment-service는 부팅 시 Parameter Store에서 이미지 태그를 조회한 뒤 ECR에서 pull해 실행합니다. 새 버전은 ASG Instance Refresh로 교체합니다.
+- payment-service는 서버 안 pull agent(systemd timer, 1분 주기)가 Parameter Store release(`{image_tag, env}` JSON)를 읽어 ECR에서 pull · Flyway 마이그레이션 후 실행합니다. 부팅 때도 같은 agent가 배포합니다.
+- 새 버전은 서버마다 ASG Standby로 NLB에서 빠진 뒤 교체되고, 다른 서버가 Standby면 기다리며 AZ별로 시차를 둬 한 대씩 바뀝니다. 헬스 체크에 실패하면 이전 태그로 되돌립니다.
 
 ## 데이터 계층
 
