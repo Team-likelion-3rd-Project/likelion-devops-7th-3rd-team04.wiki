@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-11-02: 🆕 카카오 로그인 — 인가 주소(2.8)·인가 코드 로그인(2.9)·추가 정보 입력 가입(2.10)·실패 코드(2.11), 로그인·가입·재발급 응답에 `socialProvider`(2.1), 카카오로 가입된 이메일로 이메일 가입 시 409 `SOCIAL_ACCOUNT_EXISTS`(2.1), 소셜 회원 비밀번호 변경 400 `SOCIAL_ACCOUNT_NO_PASSWORD`(2.7) — LDP-194 #402
 > - 2026-10-23: 🆕 관리자 예약 목록 응답에 예약자 `guestName`·`guestEmail` (5.1) — LDP-150
 > - 2026-10-23: 🆕 공지사항 API — 목록·상세(로그인 불필요), 작성·수정·삭제(관리자), 메인 DB `notices`(V12) (4.19) — LDP-147
 > - 2026-10-23: 🆕 관리자 목록 조건·페이지 — 예약 목록 `page`·`size`·`hotelId`·`status`·`keyword`·`linkedTo`(5.1), 회원 목록 `page`·`size`·`keyword`(3.1), 응답에 `total`. 조건이 없으면 예전과 같은 전체 목록 — LDP-136
@@ -120,9 +121,12 @@ curl --request POST \
   "userId": 1,
   "email": "user@example.com",
   "name": "홍길동",
-  "role": "USER"
+  "role": "USER",
+  "socialProvider": ""
 }
 ```
+
+> 🆕 `socialProvider` (LDP-194): 카카오로 가입한 회원이면 `"KAKAO"`, 이메일 가입 회원은 `""`. 로그인(2.2)·재발급(2.4)·카카오 로그인(2.9)·카카오 가입(2.10) 응답에도 같이 내려옵니다. 프론트는 `"KAKAO"`면 비밀번호 변경 메뉴를 숨깁니다.
 
 **응답 (400) — 유효성 검사 실패**
 ```json
@@ -140,6 +144,7 @@ curl --request POST \
 | `SIGNUP_FAILED` | 503 | true | 비밀번호 저장 실패 — **만든 프로필을 되돌려** 남는 데이터가 없음 | "잠시 후 다시 시도해 주세요" → 같은 이메일로 다시 가입 가능 |
 | `SIGNUP_COMPLETED_LOGIN_REQUIRED` | 503 | false | **가입은 완료**, 로그인 토큰 발급만 실패 | "가입이 완료됐어요. 로그인해 주세요" → 로그인 화면 (다시 가입하면 "이미 가입된 이메일") |
 | (기존) 이메일 중복 등 | 400 | - | `"이미 가입된 이메일입니다."` (NestJS 기본 형식) | 기존대로 |
+| 🆕 `SOCIAL_ACCOUNT_EXISTS` | 409 | false | 카카오로 가입된 이메일 (LDP-194) | "카카오 로그인을 이용해 주세요" → 카카오 로그인 버튼 안내 |
 
 ---
 
@@ -272,6 +277,144 @@ curl --request PATCH \
   "error": "Unauthorized"
 }
 ```
+
+**🆕 응답 (400) — 카카오로 가입한 회원** (LDP-194): 비밀번호가 없어 바꿀 수 없음
+```json
+{
+  "statusCode": 400,
+  "error": "Bad Request",
+  "code": "SOCIAL_ACCOUNT_NO_PASSWORD",
+  "message": "카카오로 가입한 계정은 비밀번호가 없어 변경할 수 없습니다.",
+  "retryable": false
+}
+```
+
+---
+
+### 2.8 🆕 `GET /api/auth/social/kakao/authorize-url` — 카카오 로그인 시작 (LDP-194)
+인증 불필요. 카카오 인가 화면 주소를 돌려줍니다. 프론트는 받은 `url`로 이동합니다.
+
+**흐름 한눈에 보기**
+```
+① 2.8 인가 주소 요청 → url로 이동 (state 쿠키 발급)
+② 카카오 로그인·동의 → redirectUri?code=...&state=... 로 돌아옴
+③ 2.9 code·state 전송
+   ├ 연결된 회원 → 로그인 완료 (signupRequired: false)
+   └ 처음 온 회원 → signupRequired: true + 가입 대기 토큰(10분)
+④ (처음 온 회원만) 2.10 이름·전화번호 입력 → 가입 완료
+```
+
+**요청 속성**
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `redirectUri` | query | string | Y | 카카오 로그인 후 돌아올 프론트 주소. 서버 환경변수 `KAKAO_REDIRECT_URIS`에 있는 것만 가능 (로컬 `http://localhost:5174/auth/kakao/callback`, 운영 `https://meomulm.click/auth/kakao/callback`) |
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/auth/social/kakao/authorize-url?redirectUri=http://localhost:5174/auth/kakao/callback"
+```
+
+**응답 (200 OK)** + httpOnly 쿠키 `socialState`(10분)
+```json
+{
+  "url": "https://kauth.kakao.com/oauth/authorize?client_id=...&redirect_uri=...&response_type=code&state=9f2c..."
+}
+```
+
+- `state`는 서버(Valkey)에 10분 저장되고 한 번만 쓸 수 있습니다. 같은 값이 쿠키에도 들어가서, 이 브라우저에서 시작한 로그인인지 2.9에서 확인합니다 (다른 사람이 만든 로그인 링크로 그 사람 계정에 로그인되는 공격 방지).
+- 카카오 앱 키(`KAKAO_CLIENT_ID`)가 없는 환경이면 503 `SOCIAL_LOGIN_DISABLED` — 카카오 로그인만 꺼지고 이메일 로그인은 그대로입니다.
+
+---
+
+### 2.9 🆕 `POST /api/auth/social/kakao` — 카카오 인가 코드 로그인 (LDP-194)
+인증 불필요. 카카오가 돌아올 주소에 붙여 준 `code`·`state`를 보냅니다. 2.8의 `socialState` 쿠키가 함께 가야 합니다(같은 사이트 요청이면 자동).
+
+**요청 속성**
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `code` | body | string | Y | 카카오 인가 코드 (몇 분 안에 만료, 한 번만 사용) |
+| `state` | body | string | Y | 돌아온 주소의 `state` (쿠키 값과 같아야 함) |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/auth/social/kakao" \
+  --cookie "socialState=9f2c..." \
+  --header "Content-Type: application/json" \
+  --data '{ "code": "abc123...", "state": "9f2c..." }'
+```
+
+**응답 (201) — 이미 연결된 회원**: 로그인과 같은 응답 + 리프레시 토큰 쿠키(`refreshToken`)
+```json
+{
+  "signupRequired": false,
+  "accessToken": "eyJhbGciOi...",
+  "userId": 2,
+  "email": "kakao-user@example.com",
+  "name": "홍길동",
+  "role": "USER",
+  "socialProvider": "KAKAO"
+}
+```
+
+**응답 (201) — 처음 온 회원**: 회원은 아직 만들지 않음, 쿠키 없음
+```json
+{
+  "signupRequired": true,
+  "signupToken": "Q2xhdWRl...",
+  "email": "kakao-user@example.com",
+  "name": "카카오닉네임"
+}
+```
+→ 추가 정보 입력 화면으로 이동해 2.10을 호출합니다. `email`은 카카오 이메일(바꿀 수 없음), `name`은 이름 입력칸 기본값입니다.
+
+- 카카오에서 **인증된 이메일**만 사용합니다. 같은 이메일로 이메일 가입한 회원이 있으면 **자동으로 합치지 않고** 409 `SOCIAL_EMAIL_IN_USE`로 거절합니다 (남의 계정에 연결되는 것 방지).
+
+---
+
+### 2.10 🆕 `POST /api/auth/social/signup` — 카카오 회원 가입 (추가 정보 입력, LDP-194)
+인증 불필요. 2.9의 가입 대기 토큰 + 이름·전화번호로 회원을 만들고 카카오 계정을 연결합니다. 비밀번호는 만들지 않습니다.
+
+**요청 속성**
+
+| 속성 | 위치 | 타입 | 필수 | 설명 |
+|---|---|---|---|---|
+| `signupToken` | body | string | Y | 2.9의 가입 대기 토큰 (10분, 한 번만 사용) |
+| `name` | body | string | Y | 이름 (1~50자) |
+| `phoneNumber` | body | string | Y | 휴대폰 번호 (하이픈 포함/미포함) |
+
+```shell
+curl --request POST \
+  --url "http://localhost:3000/api/auth/social/signup" \
+  --header "Content-Type: application/json" \
+  --data '{ "signupToken": "Q2xhdWRl...", "name": "홍길동", "phoneNumber": "010-1234-5678" }'
+```
+
+**응답 (201 Created)**: 회원가입(2.1)과 같은 형태 + 리프레시 토큰 쿠키, `socialProvider: "KAKAO"`
+
+- 가입 버튼을 두 번 눌러 이미 연결됐으면 새로 만들지 않고 그 회원으로 로그인 응답을 돌려줍니다.
+- 가입 중 실패는 2.1과 같은 `SIGNUP_FAILED`(만든 프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 카카오로 다시 로그인)를 씁니다.
+
+---
+
+### 2.11 🆕 카카오 로그인 실패 코드 (2.8~2.10, LDP-194)
+실패 응답 형식은 5.10과 같습니다 (`{ statusCode, error, code, message, retryable }`).
+
+| `code` | 상태 | `retryable` | 상황 | 프론트 처리 |
+|---|---|---|---|---|
+| `SOCIAL_STATE_INVALID` | 400 | true | state가 쿠키와 다르거나, 10분이 지났거나, 이미 사용됨 | "다시 시도해 주세요" → 로그인 화면 |
+| `SOCIAL_REDIRECT_URI_INVALID` | 400 | false | 서버에 등록되지 않은 `redirectUri` | 설정 오류 (개발자 확인) |
+| `SOCIAL_EMAIL_REQUIRED` | 400 | true | 카카오 이메일 제공에 동의하지 않았거나 인증되지 않은 이메일 | "이메일 제공에 동의한 뒤 다시 시도해 주세요" |
+| `SOCIAL_SIGNUP_EXPIRED` | 400 | false | 가입 대기 토큰 만료(10분)·이미 사용 | "카카오 로그인부터 다시 진행해 주세요" → 로그인 화면 |
+| `SOCIAL_PROVIDER_UNSUPPORTED` | 400 | false | 지원하지 않는 로그인 방식 (지금은 카카오만) | - |
+| `SOCIAL_LOGIN_FAILED` | 401 | true | 인가 코드가 틀렸거나 이미 사용됨 (카카오 4xx) | "카카오 로그인에 실패했습니다" → 다시 시도 |
+| `SOCIAL_EMAIL_IN_USE` | 409 | false | 같은 이메일로 이메일 가입한 회원이 있음 | "이메일과 비밀번호로 로그인해 주세요" → 이메일 로그인 |
+| `SOCIAL_ACCOUNT_EXISTS` | 409 | false | 그 이메일이 다른 카카오 계정으로 가입돼 있음 | "카카오 로그인을 이용해 주세요" |
+| `SOCIAL_LOGIN_DISABLED` | 503 | false | 이 환경에 카카오 앱 키가 없음 | 카카오 버튼 대신 이메일 로그인 안내 |
+| `SOCIAL_PROVIDER_UNAVAILABLE` | 503 | true | 카카오 응답 없음(5초 초과)·카카오 장애 | "잠시 후 다시 시도해 주세요" |
+| `SOCIAL_LOGIN_UNAVAILABLE` | 503 | true | 연결된 회원 정보를 불러오지 못함 | "잠시 후 다시 시도해 주세요" |
+| `AUTH_SERVICE_UNAVAILABLE` | 503 | true | auth-service·Valkey 장애 (LDP-198 규칙) | "잠시 후 다시 시도해 주세요" |
 
 ---
 

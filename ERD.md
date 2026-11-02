@@ -3,7 +3,7 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29) · 지점별 공지 V14 #384 (LDP-188, 2026-10-29)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29) · 지점별 공지 V14 #384 (LDP-188, 2026-10-29) · 소셜 로그인 연결 V15 #402 (LDP-194, 2026-11-02)
 > **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로, 그리고 LDP-83의 예약 칸 추가는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
@@ -39,7 +39,7 @@
 flowchart LR
   subgraph MAIN["메인 DB (MariaDB · hotel_service)"]
     U["user-service<br/>users · deleted_user · admins"]
-    A["auth-service<br/>credentials · admin_credentials"]
+    A["auth-service<br/>credentials · admin_credentials<br/>🆕 social_accounts"]
     H["hotel-service<br/>hotels · ✏️ room_types · 🆕 rooms(호실)<br/>room_images · facilities · room_availabilities"]
     B["booking-service<br/>reservations · reservation_facilities<br/>🆕 payment_attempts · 🆕 payment_result_inbox"]
   end
@@ -119,6 +119,14 @@ erDiagram
     varchar passwordHash
     datetime createdAt
     datetime updatedAt
+  }
+  social_accounts {
+    int id PK
+    int userId "🆕 V15 users.id 참조"
+    varchar provider "KAKAO"
+    varchar providerUserId "카카오 회원번호"
+    varchar email "가입 당시 카카오 이메일 (기록용)"
+    datetime createdAt
   }
   notices {
     int notice_id PK "🆕 V12 LDP-147"
@@ -261,6 +269,7 @@ erDiagram
   hotels |o--o{ notices : "RESTRICT (지점 공지)"
 
   users ||..o| credentials : "참조"
+  users ||..o{ social_accounts : "참조 (🆕 V15 소셜 로그인)"
   admins ||..o| admin_credentials : "참조"
   users ||..o{ reservations : "참조"
   admins |o..o{ reservations : "참조 (대리 예약·직원 취소)"
@@ -357,6 +366,8 @@ erDiagram
 | Valkey | `refresh:{user\|admin}:{id}` | Refresh Token |
 | Valkey | `refresh:issuedAt:{type}:{id}` | Refresh Token 발급 시각 |
 | Valkey | `refresh:grace:{type}:{id}` | 토큰 교체 직후의 유예 토큰 |
+| Valkey | 🆕 `social:state:{state}` | 카카오 로그인 요청 확인값 → 돌아올 주소. 10분, 한 번 쓰면 삭제 (LDP-194) |
+| Valkey | 🆕 `social:signup:{token}` | 처음 온 카카오 회원의 가입 대기 정보(provider·회원번호·이메일). 10분, 가입하면 삭제 (LDP-194) |
 
 ## 상태 모델
 
@@ -569,6 +580,7 @@ sequenceDiagram
 | `admins` | user | `id` | `email` | 고객 `users`와 별개 테이블. 🆕 V13 소속 지점 `hotelId`·직급 `adminRole` — `SUPER` 본사(전 지점, 회원·계정·공통 공지) / `MANAGER` 지점 관리자(자기 지점 예약·호실 배정·호텔·객실·지점 공지) / `STAFF` 직원(자기 지점 예약·호실 배정만). 로그인 토큰(JWT)에 담기고 api-gateway가 검사 (LDP-176·178) |
 | `credentials` | auth | `id` | `userId` | 비밀번호 해시. 회원 1명당 1개 |
 | `admin_credentials` | auth | `id` | `adminId` | 관리자 비밀번호 해시 |
+| 🆕 `social_accounts` | auth | `id` | (`provider`, `providerUserId`), (`userId`, `provider`) | 소셜 로그인 연결 (V15, LDP-194). 카카오로 가입한 회원은 `credentials`(비밀번호) 없이 여기에만 있음. 같은 카카오 계정은 한 회원에게만, 한 회원은 provider마다 하나만 연결. `email`은 가입 당시 카카오 이메일 기록용이고 로그인 판단에는 쓰지 않음. 탈퇴 시 `credentials`와 함께 삭제 |
 
 ### 호텔·객실 (hotel-service)
 
@@ -632,7 +644,7 @@ ALTER TABLE payments
 | 🆕 12 | 메인 | `pending_refunds.reservation_id` → `reservations.reservationId` | RESTRICT | 환불 요청 대기열 (예약은 금전 기록이라 삭제하지 않음) | ✅ 메인 V11 (#236) |
 | 🆕 13 | 메인 | `notices.hotel_id` → `hotels.hotelId` | RESTRICT | 지점 공지가 남은 호텔은 삭제 불가 (둘 다 hotel-service 소유) | ✅ 메인 V14 (#384) |
 
-FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`, 🆕 `admins.hotelId` (hotels는 hotel-service 소유)
+FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`, `admin_credentials.adminId`, `reservations.user_id`·`room_type_id`·`room_id`·`hotel_id`·`created_by_admin_id`·`cancelled_by_admin_id`, `reservation_facilities.facility_id`, `payments.reservation_id`·`user_id`, `payment_result_inbox.payment_id`, `deleted_user.original_id`, 🆕 `notices.created_by_admin_id`, 🆕 `admins.hotelId` (hotels는 hotel-service 소유)
 
 ### Index
 
@@ -656,6 +668,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | 🆕 `pending_refunds` | (`completed_at`, `next_attempt_at`) | 환불 요청 워커가 요청할 때가 된 건 조회 (✅ 메인 V11, LDP-97) |
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 | 🆕 `admins` | `idx_admins_hotel` (`hotelId`) | 지점별 관리자 조회 (✅ 메인 V13, LDP-176) |
+| 🆕 `social_accounts` | UNIQUE `uk_social_accounts_provider_user` (`provider`, `providerUserId`), UNIQUE `uk_social_accounts_user_provider` (`userId`, `provider`) | 카카오 회원번호로 연결된 회원 찾기, 중복 연결 방지 (✅ 메인 V15, LDP-194) |
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
@@ -673,7 +686,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 
 ## 마이그레이션
 
-**현재 (2026-10-29):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V14**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-11-02):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V15**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -723,6 +736,7 @@ FK를 걸지 않는 참조: `credentials.userId`, `admin_credentials.adminId`, `
 | V12 | ✅ `notices`(공지사항) 생성 — (`is_pinned`, `created_at`) Index. 첫 공지 6건은 seed가 비어 있을 때만 (LDP-147) |
 | V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
 | V14 | ✅ `notices`에 `hotel_id`(대상 지점, NULL = 전체 공지) 추가, FK 13 `fk_notices_hotel`(RESTRICT, FK가 Index 생성). 기존 공지는 전체 공지로 그대로 둠 (LDP-188, #384, PR #386) |
+| V15 | ✅ `social_accounts`(소셜 로그인 연결) 생성 — auth-service 소유라 `credentials`처럼 camelCase 컬럼, `userId`는 FK 없음, UNIQUE 2개. 기존 데이터 변경 없음 (LDP-194, #402, PR #416) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
