@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-11-02: 카카오 로그인 리뷰 후속(LDP-205 #424) — 2.11 `SOCIAL_STATE_INVALID` retryable false, `SOCIAL_LOGIN_FAILED`는 인가 코드 오류만·카카오 설정 오류는 503 `SOCIAL_PROVIDER_UNAVAILABLE`, 회원 정보 확인 장애 503 `SOCIAL_LOGIN_UNAVAILABLE`, 🆕 404 `SOCIAL_ACCOUNT_NOT_FOUND`, 2.8 인가 주소에 `scope`, 2.10 가입 직전 이메일 재확인·동시 요청은 한 번만 가입
 > - 2026-11-02: 🆕 카카오 로그인 — 인가 주소(2.8)·인가 코드 로그인(2.9)·추가 정보 입력 가입(2.10)·실패 코드(2.11), 로그인·가입·재발급 응답에 `socialProvider`(2.1), 카카오로 가입된 이메일로 이메일 가입 시 409 `SOCIAL_ACCOUNT_EXISTS`(2.1), 소셜 회원 비밀번호 변경 400 `SOCIAL_ACCOUNT_NO_PASSWORD`(2.7) — LDP-194 #402
 > - 2026-10-23: 🆕 관리자 예약 목록 응답에 예약자 `guestName`·`guestEmail` (5.1) — LDP-150
 > - 2026-10-23: 🆕 공지사항 API — 목록·상세(로그인 불필요), 작성·수정·삭제(관리자), 메인 DB `notices`(V12) (4.19) — LDP-147
@@ -318,12 +319,13 @@ curl --request GET \
 **응답 (200 OK)** + httpOnly 쿠키 `socialState`(10분)
 ```json
 {
-  "url": "https://kauth.kakao.com/oauth/authorize?client_id=...&redirect_uri=...&response_type=code&state=9f2c..."
+  "url": "https://kauth.kakao.com/oauth/authorize?client_id=...&redirect_uri=...&response_type=code&scope=profile_nickname%2Caccount_email&state=9f2c..."
 }
 ```
 
 - `state`는 서버(Valkey)에 10분 저장되고 한 번만 쓸 수 있습니다. 같은 값이 쿠키에도 들어가서, 이 브라우저에서 시작한 로그인인지 2.9에서 확인합니다 (다른 사람이 만든 로그인 링크로 그 사람 계정에 로그인되는 공격 방지).
 - 카카오 앱 키(`KAKAO_CLIENT_ID`)가 없는 환경이면 503 `SOCIAL_LOGIN_DISABLED` — 카카오 로그인만 꺼지고 이메일 로그인은 그대로입니다.
+- `scope=profile_nickname,account_email`로 닉네임·이메일 동의를 명시합니다 (카카오 콘솔 동의 항목과 같아야 함, LDP-205).
 
 ---
 
@@ -393,27 +395,30 @@ curl --request POST \
 
 **응답 (201 Created)**: 회원가입(2.1)과 같은 형태 + 리프레시 토큰 쿠키, `socialProvider: "KAKAO"`
 
-- 가입 버튼을 두 번 눌러 이미 연결됐으면 새로 만들지 않고 그 회원으로 로그인 응답을 돌려줍니다.
+- 가입 버튼을 두 번 눌러 이미 연결됐으면 새로 만들지 않고 그 회원으로 로그인 응답을 돌려줍니다. 같은 토큰으로 요청이 동시에 오면 먼저 온 한 요청만 가입하고 나머지는 `SOCIAL_SIGNUP_EXPIRED`입니다 (LDP-205).
+- 가입 직전에 이메일을 다시 확인합니다 — 대기 10분 사이 같은 이메일로 이메일 가입이 끝났으면 409 `SOCIAL_EMAIL_IN_USE` (LDP-205).
+- 일시 장애(`retryable: true`)로 실패하면 가입 대기 토큰이 남은 시간만큼 유지돼 같은 화면에서 다시 누를 수 있습니다.
 - 가입 중 실패는 2.1과 같은 `SIGNUP_FAILED`(만든 프로필 되돌림)·`SIGNUP_COMPLETED_LOGIN_REQUIRED`(가입 완료, 카카오로 다시 로그인)를 씁니다.
 
 ---
 
-### 2.11 🆕 카카오 로그인 실패 코드 (2.8~2.10, LDP-194)
+### 2.11 🆕 카카오 로그인 실패 코드 (2.8~2.10, LDP-194 · LDP-205)
 실패 응답 형식은 5.10과 같습니다 (`{ statusCode, error, code, message, retryable }`).
 
 | `code` | 상태 | `retryable` | 상황 | 프론트 처리 |
 |---|---|---|---|---|
-| `SOCIAL_STATE_INVALID` | 400 | true | state가 쿠키와 다르거나, 10분이 지났거나, 이미 사용됨 | "다시 시도해 주세요" → 로그인 화면 |
+| `SOCIAL_STATE_INVALID` | 400 | false | state가 쿠키와 다르거나, 10분이 지났거나, 이미 사용됨 (같은 요청 재전송 불가) | "다시 시도해 주세요" → 로그인 화면에서 카카오 로그인부터 새로 |
 | `SOCIAL_REDIRECT_URI_INVALID` | 400 | false | 서버에 등록되지 않은 `redirectUri` | 설정 오류 (개발자 확인) |
 | `SOCIAL_EMAIL_REQUIRED` | 400 | true | 카카오 이메일 제공에 동의하지 않았거나 인증되지 않은 이메일 | "이메일 제공에 동의한 뒤 다시 시도해 주세요" |
 | `SOCIAL_SIGNUP_EXPIRED` | 400 | false | 가입 대기 토큰 만료(10분)·이미 사용 | "카카오 로그인부터 다시 진행해 주세요" → 로그인 화면 |
 | `SOCIAL_PROVIDER_UNSUPPORTED` | 400 | false | 지원하지 않는 로그인 방식 (지금은 카카오만) | - |
-| `SOCIAL_LOGIN_FAILED` | 401 | true | 인가 코드가 틀렸거나 이미 사용됨 (카카오 4xx) | "카카오 로그인에 실패했습니다" → 다시 시도 |
+| `SOCIAL_LOGIN_FAILED` | 401 | true | 인가 코드가 틀렸거나 만료·이미 사용됨 (카카오 `invalid_grant`) | "카카오 로그인에 실패했습니다" → 다시 시도 |
 | `SOCIAL_EMAIL_IN_USE` | 409 | false | 같은 이메일로 이메일 가입한 회원이 있음 | "이메일과 비밀번호로 로그인해 주세요" → 이메일 로그인 |
 | `SOCIAL_ACCOUNT_EXISTS` | 409 | false | 그 이메일이 다른 카카오 계정으로 가입돼 있음 | "카카오 로그인을 이용해 주세요" |
+| 🆕 `SOCIAL_ACCOUNT_NOT_FOUND` | 404 | false | 카카오 연결은 있는데 회원 프로필이 없음 (탈퇴가 중간에 멈춤, 서버 `[알람]` 로그) | "고객센터로 문의해 주세요" |
 | `SOCIAL_LOGIN_DISABLED` | 503 | false | 이 환경에 카카오 앱 키가 없음 | 카카오 버튼 대신 이메일 로그인 안내 |
-| `SOCIAL_PROVIDER_UNAVAILABLE` | 503 | true | 카카오 응답 없음(5초 초과)·카카오 장애 | "잠시 후 다시 시도해 주세요" |
-| `SOCIAL_LOGIN_UNAVAILABLE` | 503 | true | 연결된 회원 정보를 불러오지 못함 | "잠시 후 다시 시도해 주세요" |
+| `SOCIAL_PROVIDER_UNAVAILABLE` | 503 | true | 카카오 응답 없음(5초 초과)·카카오 장애, 또는 앱 키·시크릿·Redirect URI 설정 오류(그 밖의 카카오 4xx, 서버 `[알람]` 로그) | "잠시 후 다시 시도해 주세요" |
+| `SOCIAL_LOGIN_UNAVAILABLE` | 503 | true | 연결된 회원 정보·가입 이메일 확인을 하지 못함 (user-service 장애) | "잠시 후 다시 시도해 주세요" |
 | `AUTH_SERVICE_UNAVAILABLE` | 503 | true | auth-service·Valkey 장애 (LDP-198 규칙) | "잠시 후 다시 시도해 주세요" |
 
 ---
