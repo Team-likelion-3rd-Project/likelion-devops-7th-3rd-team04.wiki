@@ -343,7 +343,7 @@ erDiagram
   }
   pg_webhook_inbox {
     bigint inbox_id PK "🆕"
-    varchar pg_event_key UK "웹훅 추적 ID"
+    varchar pg_event_key UK "toss:{paymentKey}:{status}"
     varchar event_type
     json headers
     json body "원본 본문"
@@ -354,6 +354,13 @@ erDiagram
 ```
 
 `pg_webhook_inbox`에는 FK가 없습니다. 우리 DB에 없는 결제에 대한 웹훅(가짜 웹훅 포함)도 일단 기록한 뒤, 토스 조회로 재확인해서 처리하기 때문입니다.
+
+🆕 토스 웹훅 처리 흐름 (LDP-208 #439 · LDP-209 #443)
+- **저장:** payment-service가 웹훅 큐를 polling → `eventType = PAYMENT_STATUS_CHANGED`만 원본 그대로 저장합니다. `paymentKey`나 `status`가 없으면 저장하지 않고 실패 처리 → DLQ로 보냅니다.
+- **중복 판별 키:** `pg_event_key = toss:{paymentKey}:{status}`. 토스의 전송 ID(`tosspayments-webhook-transmission-id`)는 재전송마다 바뀌어 중복 판별에 쓰지 않습니다. 같은 키가 다시 오면 UNIQUE 충돌로 무시합니다.
+- **처리:** 결제 대사 배치가 `processed_at IS NULL`인 행을 읽어 **토스 조회 API로 재확인**한 뒤 결제 상태에 반영하고 `processed_at`을 기록합니다. 웹훅 본문은 위조될 수 있어 판단에 쓰지 않습니다.
+- **포기:** 24시간 안에 처리하지 못한 웹훅은 알람을 남기고 처리 완료로 표시합니다 → PG 콘솔에서 직접 확인합니다.
+- **경로:** AWS는 API Gateway → Lambda → SQS Standard, 온프레미스는 Tailscale Funnel → Lambda 대체 컨테이너 → ElasticMQ (#454). 테이블과 처리 코드는 같습니다.
 
 ## DynamoDB · Valkey
 
