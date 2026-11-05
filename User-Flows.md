@@ -78,18 +78,18 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 
 ## 화면 목록
 
-### 고객 (22개 라우트 + 챗봇 위젯)
+### 고객 (27개 라우트 + 챗봇 위젯)
 
 | 구분 | 경로 | 컴포넌트 | 로그인 | 호출 API |
 |---|---|---|---|---|
 | 메인 | `/` | MainPage | - | - |
 | 브랜드 소개 | `/philosophy/:slug` | PhilosophyPage | - | - (정적) |
-| 호텔 목록 | `/hotels` | HotelsPage | - | - ⚠️ 프론트 하드코딩(`data/hotels.ts`) |
-| 호텔 상세 | `/hotels/:hotelId` | HotelDetailPage | - | - ⚠️ 하드코딩 |
+| 호텔 목록 | `/hotels` | HotelsPage | - | `GET /api/hotels` (사진은 프론트 `data/hotels.ts`) |
+| 호텔 상세 | `/hotels/:hotelId` | HotelDetailPage | - | `GET /api/hotels`, `GET /api/notices?hotelId=` (지점 소식) |
 | 객실 소개 | `/hotels/:hotelId/stay` | HotelStayPage | - | `GET /api/hotels/:hotelId/rooms` |
 | 객실 상세 | `/hotels/:hotelId/rooms/:roomId` | RoomDetailPage | - | `GET /api/hotels/:hotelId/rooms/:roomId` |
 | 부대시설 | `/hotels/:hotelId/waters` | HotelWatersPage | - | - ⚠️ 규정 하드코딩 |
-| 공지 | `/notices` | NoticesPage | - | - ⚠️ placeholder |
+| 공지 | `/notices` | NoticesPage | - | `GET /api/notices` (지점 필터 `hotelId`) |
 | 예약 조건 | `/reservation` | ReservationPage | - | - |
 | 객실 선택 | `/reservation/rooms` | RoomSelectionPage | - | `GET /api/hotels/:hotelId/rooms/search` |
 | 옵션·요금 | `/reservation/options` | ReservationOptionsPage | 🔒 (예약 버튼) | `GET .../rooms/:roomId`, `GET .../availability`, `POST /api/bookings` |
@@ -104,9 +104,14 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 결제 상세 | `/mypage/payments/:paymentId` | PaymentDetailPage | 🔒 | `GET /api/payments/me`, `GET /api/bookings/me` |
 | 로그인 | `/login` | LoginPage | - | `POST /api/auth/login` |
 | 회원가입 | `/signup` | SignupPage | - | `POST /api/auth/register` |
+| 결제 결과 | `/reservation/payment/success` | PaymentSuccessPage | 🔒 | 결제 승인·상태 조회 |
+| 결제 실패·취소 | `/reservation/payment/fail` | PaymentFailPage | 🔒 | - |
+| 카카오 콜백 | `/auth/kakao/callback` | KakaoCallbackPage | - | `POST /api/auth/social/kakao` |
+| 카카오 회원가입 | `/auth/kakao/signup` | KakaoSignupPage | - | `POST /api/auth/social/signup` |
+| 없는 주소 | `*` | NotFoundPage | - | - |
 | 챗봇 (위젯) | 모든 고객 화면 | ChatWidget | 선택 | `POST /api/chat-bots/messages` |
 
-### 관리자 (9개 라우트)
+### 관리자 (10개 라우트)
 
 | 구분 | 경로 | 컴포넌트 | 호출 API |
 |---|---|---|---|
@@ -118,6 +123,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 호텔 상세 | `/admin/hotels/:hotelId` | AdminHotelDetailPage | 호텔·객실·통계 조회, `POST /api/hotels/:id/rooms`(객실 등록) → 사진 있으면 `POST .../rooms/:roomId/images/upload-url` → 저장소 PUT → `PUT .../rooms/:roomId`(사진 붙이기) |
 | 객실 상세 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminRoomDetailPage | 객실·가용성 조회, `PUT`(수정, 새 사진은 업로드 URL → 저장소 PUT), `DELETE`(삭제), 호실 `GET/POST .../rooms/:roomId/units`·`PUT .../units/:id`·`PUT .../units/:id/status` |
 | 호실 배정 | `/admin/room-assignments` | AdminRoomAssignmentsPage | `GET /api/hotels`, `GET /api/hotels/:id/rooms`, `GET /api/hotels/:id/unit-assignments`, `PUT /api/bookings/:id/room-unit` |
+| 공지 관리 | `/admin/notices` | AdminNoticesPage | `GET·POST·PUT·DELETE /api/notices` |
 | 예약 관리 | `/admin/reservations` | AdminReservationsPage | `GET /api/bookings`(전체), `POST /api/bookings/admin`(대리 예약), `POST /api/bookings/:id/admin-cancel`(직원 취소), `POST /api/bookings/:id/extensions`(투숙 연장), 회원·호텔·객실 조회 |
 
 ---
@@ -127,7 +133,8 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 ```
 로그인 /login -> 이메일·비밀번호 입력 -> POST /api/auth/login -> 메인 /
 회원가입 /signup -> 정보 입력 -> POST /api/auth/register -> (자동 로그인) 메인 /
-앱 시작(새로고침) -> POST /api/auth/refresh (쿠키) -> 로그인 상태 복구
+앱 시작(새로고침) -> 로그인한 적 있으면 POST /api/auth/refresh (쿠키) -> 로그인 상태 복구
+                 -> 로그인한 적 없으면 요청하지 않고 비로그인으로 진행 (#467)
 로그아웃 (헤더) -> POST /api/auth/logout -> 메인 /
 ```
 - **전제 조건:** 없음
@@ -139,7 +146,23 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
   - 이미 가입된 이메일이면 회원가입 화면에 오류 메시지를 보여줘요.
   - 가입은 끝났는데 로그인 토큰만 못 받으면(`SIGNUP_COMPLETED_LOGIN_REQUIRED`) 로그인 화면으로 보내고 "가입이 완료됐어요. 로그인해 주세요."를 보여줘요. 가입 자체가 실패하면(`SIGNUP_FAILED`) 같은 이메일로 다시 가입할 수 있어요 (#223).
   - Refresh 쿠키가 없거나 만료됐으면 비로그인 상태로 계속 진행해요.
-- ⚠️ 로그인하면 항상 메인(`/`)으로 이동해요. 로그인 전에 보던 화면(예: 예약 옵션)으로 돌아가지 않아요.
+- 로그인하면 로그인 전에 보던 화면으로 돌아가요. 없으면 메인(`/`)으로 가요 (PR #89).
+
+### 1-2. 카카오 로그인 (LDP-194 · LDP-195)
+
+```
+로그인·회원가입 화면 -> 카카오로 시작하기 -> GET /api/auth/social/kakao/authorize-url -> 카카오 로그인·동의
+  -> /auth/kakao/callback -> POST /api/auth/social/kakao
+     -> 이미 연결된 회원: 로그인 -> 보던 화면으로 복귀
+     -> 처음 온 회원: /auth/kakao/signup -> 이름·전화번호 입력 -> POST /api/auth/social/signup -> 로그인
+```
+- **로그인 화면 거치기:** 카카오 주소에 `prompt=login`을 붙여요. 공용 PC에서 앞사람 카카오 로그인이 남아 있어도 그 계정으로 바로 들어가지 않게 하기 위해서예요.
+- **비밀번호 변경:** 카카오 회원은 비밀번호가 없어서 마이페이지 메뉴를 숨기고, 주소로 직접 들어오면 안내를 보여줘요.
+- **예외 흐름:**
+  - 카카오에서 취소하거나 코드가 없으면 콜백 화면에 안내와 로그인 화면 링크를 보여줘요.
+  - 실패 코드는 [API 명세 2.11](API-Specification)에 따라 로그인 화면에 안내해요.
+  - 같은 이메일의 일반 회원은 자동으로 연결하지 않고 안내해요 (`SOCIAL_EMAIL_IN_USE`).
+  - 가입은 끝났는데 토큰만 못 받으면 로그인 화면에서 카카오로 다시 로그인하라고 안내해요.
 
 ## 2. 호텔 둘러보기 (비회원)
 
@@ -276,7 +299,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 - **전제 조건:**
   - 로그인은 선택이에요. 로그인 상태면 토큰을 함께 보내서 대화가 사용자 세션에 이어져요(DynamoDB).
   - 비로그인 상태로도 질문할 수 있어요.
-- **제한:** IP당 분당 10회 (`@Throttle`). 대화 기록 조회 `GET /api/chat-bots/messages`는 로그인이 필요하지만, 현재 프론트 위젯은 이 API를 호출하지 않아요.
+- **제한:** IP당 분당 10회 (`@Throttle`), 🆕 메시지 최대 500자 (LDP-212). 400자부터 남은 글자 수를 보여주고, 500자에 닿으면 안내해요. 대화 기록 조회 `GET /api/chat-bots/messages`는 로그인이 필요해요.
 - **예외 흐름:**
   - 요청 제한(429)에 걸리면 "잠시 후 다시" 안내를 보여줘요.
   - 그 밖의 오류는 오류 메시지로 응답해요.
@@ -304,7 +327,17 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
   - 사진은 JPG·PNG·WEBP, 장당 5MB까지예요. 새 객실은 먼저 등록한 뒤 사진을 올리고, 사진만 실패하면 "객실은 등록됐지만 사진을 올리지 못했습니다" 안내가 나와요.
   - 예약은 자동으로 호실에 배정되지 않아요. 직원이 호실 배정 화면에서 같은 객실 종류의 비어 있는 호실에 배정해요. 배정된 예약이 있는 호실은 점검 처리할 수 없어요(먼저 다른 호실로 옮기기).
   - 직원이 만든 예약(대리 예약·연장)의 결제 마감은 만든 날 밤 자정이에요. 손님 예약 상세에는 "호텔 직원이 대신 예약했어요", "예약 #N의 투숙 연장", "호텔에서 취소: 사유"로 보여요 (#224).
-- 관리자 로그인은 고객 로그인과 달리 **원래 가려던 화면으로 돌아가요.**
+- 관리자 로그인도 고객 로그인처럼 **원래 가려던 화면으로 돌아가요.**
+- 🆕 **지점·직급별 범위 (LDP-176·178·184):**
+
+| 직급 | 지점 | 메뉴 |
+|---|---|---|
+| 본사 관리자 (`SUPER`) | 전 지점 | 전체 |
+| 지점 관리자 (`MANAGER`) | 자기 지점 고정 | 유저 관리 제외 |
+| 직원 (`STAFF`) | 자기 지점 고정 | 대시보드 · 예약 관리 · 호실 배정 |
+
+  메뉴에 없는 주소나 다른 지점 주소로 직접 들어오면 403 안내 카드를 보여줘요. 실제 차단은 서버가 해요.
+- 🆕 **지점별 공지 (LDP-188):** 본사는 대상(전체 또는 지점)을 골라 작성해요. 지점 관리자는 자기 지점으로 고정되고, 본사 공지는 읽기만 해요.
 - **객실 사진 seed (#246, PR #250):** `db-seed`가 객실 종류마다 사진 2장(`backend/scripts/seed-images/`)을 저장소에 올리고 `room_images`에 연결해요. 이미 사진이 있는 객실은 건너뛰고, `S3_BUCKET`이 없으면 사진 seed를 하지 않아요.
 
 ---
@@ -317,9 +350,12 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | **429** 요청 제한 | 실패로 보여주지 않고 자동 재시도 (누적 대기 시간 한도까지) | `gateway.ts` `fetchWithRateLimitRetry` |
 | 5xx · 네트워크 오류 | 화면별 오류 문구 ("일시적으로 … 잠시 후 다시 시도해주세요") | 각 페이지 |
 | 403 | 본인 데이터가 아닐 때 (예: 다른 사람의 예약 시설 내역) | booking API |
+| 🆕 403 관리자 | 직급·지점 범위 밖 (`ADMIN_ROLE_FORBIDDEN` · `ADMIN_HOTEL_FORBIDDEN`) → 코드별 안내 | 관리자 화면 |
+| 🆕 없는 주소 | 404 카드 + 호텔 둘러보기 · 홈으로 | `NotFoundPage` (PR #326) |
+| 🆕 화면 오류 | 안내 화면으로 대체, 주소가 바뀌면 복구 | `ErrorBoundary` + `ErrorPage` (PR #326) |
 | 잘못된 직접 접근 | 예약 단계 화면에 조건 없이 들어오면 `/reservation`으로 되돌림 | 예약 흐름 화면 |
 
-⚠️ 401만 로그아웃으로 이어지고, 429와 5xx는 로그아웃시키지 않도록 구분되어 있어요(`ApiError.status`). 다만 화면 전체를 감싸는 **Error Boundary와 공통 오류 화면은 없어요.**
+⚠️ 401만 로그아웃으로 이어지고, 429와 5xx는 로그아웃시키지 않도록 구분되어 있어요(`ApiError.status`). 화면 렌더링 오류는 Error Boundary가 받아요 (PR #326).
 
 ## 성능 테스트 시나리오와의 연결
 
@@ -353,12 +389,12 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 
 | # | 내용 | 관련 흐름 |
 |---|---|---|
-| 1 | 호텔 목록·상세 하드코딩(`data/hotels.ts`)을 API 조회로 전환 | 2, 성능 A |
+| 1 | ✅ 호텔 목록·상세 하드코딩(`data/hotels.ts`)을 API 조회로 전환 (PR #105) | 2, 성능 A |
 | 2 | ✅ 토스 결제위젯, 성공/실패 URL, "확정 처리 중"·결제 마감 표시 (PR #86, #240) | 4-2, 5 |
-| 3 | 취소 후 "환불 진행 중 / 완료" 표시 | 6 |
-| 4 | 로그인 후 원래 화면으로 복귀, 예약하기에서 비로그인이면 로그인 화면으로 이동 | 1, 3 |
-| 5 | Error Boundary와 공통 오류·점검 화면 (Backend·AI 서비스 장애 대응) | 공통, 9 |
-| 6 | 공지 화면 구현 여부 (현재 placeholder, 2차 설계의 `notices`) | 화면 지도 |
+| 3 | ✅ 취소 후 "환불 진행 중 / 완료" 표시 (PR #280, #294, #302) | 6 |
+| 4 | ✅ 로그인 후 원래 화면으로 복귀, 예약하기에서 비로그인이면 로그인 화면으로 이동 (PR #89) | 1, 3 |
+| 5 | ✅ Error Boundary와 공통 오류 화면 (PR #326). Backend·AI 서비스 장애 때 화면 점검은 FE6에서 진행 | 공통, 9 |
+| 6 | ✅ 공지 화면 구현 (PR #298), 지점별 공지 (PR #386) | 화면 지도 |
 | 7 | 이용·환불 규정 하드코딩을 데이터로 관리할지 검토 (2차 설계의 `policies`) | 2 |
 
 ## 확인 필요 (팀 결정)
@@ -372,4 +408,4 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 | 3 | 시나리오 A·E를 실제 화면 기준으로 고칠지, 프론트를 API 호출로 바꿀지 | 성능 테스트 담당 | 성능 테스트 연결 표 |
 | 4 | ✅ 3차 저장소로 이전 완료 (#34, 2026-10-12) | 팀 전체 | 문서 기준 갱신 (#59) |
 | 5 | ✅ 결제 작업 M2 진행, 토스 **결제위젯(주문서형)** 확정 (2026-10-13). 상세 API는 Wiki API 명세 기준 | Backend | [4-2](#4-2-결제-3차-목표-토스--결제-분리) |
-| 6 | 공지사항·규정 화면을 3차에서 만들지 | 팀 전체 | 화면 지도, 개선 포인트 6·7 |
+| 6 | ✅ 공지사항 구현 (PR #298). 규정 화면은 보류 | 팀 전체 | 화면 지도, 개선 포인트 6·7 |

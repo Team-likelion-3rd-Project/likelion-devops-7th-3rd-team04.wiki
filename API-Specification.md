@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-11-05: 코드 대조 반영 — 🆕 관리자 지점·직급 권한(공통 규칙, LDP-176·178), 🆕 gRPC 호출 기한(공통 규칙, LDP-223), 객실 사진 `imageUrl` 고정 URL(4.4, LDP-224), 지점별 공지 `hotelId`(4.19, LDP-188), 챗봇 메시지 500자(7.1, LDP-212)
 > - 2026-11-02: 카카오 로그인 리뷰 후속(LDP-205 #424) — 2.11 `SOCIAL_STATE_INVALID` retryable false, `SOCIAL_LOGIN_FAILED`는 인가 코드 오류만·카카오 설정 오류는 503 `SOCIAL_PROVIDER_UNAVAILABLE`, 회원 정보 확인 장애 503 `SOCIAL_LOGIN_UNAVAILABLE`, 🆕 404 `SOCIAL_ACCOUNT_NOT_FOUND`, 2.8 인가 주소에 `scope`, 2.10 가입 직전 이메일 재확인·동시 요청은 한 번만 가입
 > - 2026-11-02: 🆕 카카오 로그인 — 인가 주소(2.8)·인가 코드 로그인(2.9)·추가 정보 입력 가입(2.10)·실패 코드(2.11), 로그인·가입·재발급 응답에 `socialProvider`(2.1), 카카오로 가입된 이메일로 이메일 가입 시 409 `SOCIAL_ACCOUNT_EXISTS`(2.1), 소셜 회원 비밀번호 변경 400 `SOCIAL_ACCOUNT_NO_PASSWORD`(2.7) — LDP-194 #402
 > - 2026-10-23: 🆕 관리자 예약 목록 응답에 예약자 `guestName`·`guestEmail` (5.1) — LDP-150
@@ -59,6 +60,21 @@
 - 날짜는 `YYYY-MM-DD`, 일시는 ISO 8601(UTC) 형식을 따른다.
 - 관리자 전용 API는 `Authorization` 헤더가 **관리자 토큰**이어야 한다(고객 토큰으로 호출 시 403).
 - 🆕 요청 본문(JSON·form)은 최대 **1MB**. 넘으면 413 (LDP-134). 객실 사진은 본문에 담지 않고 업로드 URL(4.18)로 저장소에 직접 올린다.
+- 🆕 api-gateway는 서비스 호출에 기한을 둔다. 기본 **5초**, 결제 승인 30초 · 예약 취소 20초 · 챗봇 답변 55초 · 카카오 로그인 15초. 넘기면 각 API의 503(`*_SERVICE_UNAVAILABLE`)으로 응답한다 (LDP-223).
+
+### 🆕 관리자 지점·직급 권한 (LDP-176 · LDP-178)
+관리자 토큰에는 소속 지점(`hotelId`)과 직급(`adminRole`)이 들어 있고, 서버가 요청마다 검사한다. 화면에서 메뉴를 숨기는 것은 안내일 뿐이고 실제 차단은 서버가 한다.
+
+| 직급 | 범위 | 할 수 있는 일 |
+|---|---|---|
+| `SUPER` 본사 | 전 지점 (`hotelId` 없음) | 전체 + 회원 상세 + 전체 공지 |
+| `MANAGER` 지점 관리자 | 자기 지점 | 예약·호실 배정·호텔·객실·호실 + 자기 지점 공지 |
+| `STAFF` 직원 | 자기 지점 | 예약·호실 배정 |
+
+| 상태 | `code` | 상황 |
+|---|---|---|
+| 403 | `ADMIN_ROLE_FORBIDDEN` | 직급에 허용되지 않은 API (예: 직원이 공지 작성, 지점 관리자가 회원 상세 조회) |
+| 403 | `ADMIN_HOTEL_FORBIDDEN` | 다른 지점의 데이터 (경로의 `hotelId`, 예약·결제의 지점, 공지 대상이 토큰 지점과 다름) |
 
 ---
 
@@ -684,7 +700,7 @@ curl --request GET \
           "imageId": 1,
           "mimeType": "image/jpeg",
           "sortOrder": 0,
-          "imageUrl": "http://<저장소>/room-images/room-types/1/0f3c8a52-....jpg?X-Amz-Signature=...",
+          "imageUrl": "https://meomulm.click/room-types/1/0f3c8a52-....jpg",
           "objectKey": "room-types/1/0f3c8a52-6c2e-4b8f-9d1a-2f7e5b3c9a10.jpg"
         }
       ]
@@ -695,7 +711,7 @@ curl --request GET \
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| `images[].imageUrl` | string | 🆕 사진 보기용 **Presigned URL** (1시간 뒤 만료). 저장소 버킷이 비공개라 이 주소로만 볼 수 있습니다 — 화면은 `<img src>`에 그대로 씁니다 (LDP-88) |
+| `images[].imageUrl` | string | 🆕 사진 보기 주소. `<IMAGE_BASE_URL>/<objectKey>` **고정 URL**입니다(운영은 CloudFront, 온프레미스·로컬은 MinIO). `IMAGE_BASE_URL`이 없으면 Presigned URL(1시간 뒤 만료). 화면은 `<img src>`에 그대로 씁니다 (LDP-88, LDP-224) |
 | `images[].objectKey` | string | 🆕 저장소 안 사진 경로 `room-types/{roomId}/{uuid}.{ext}`. 객실 수정(4.8) 때 기존 사진을 유지하려면 이 값을 그대로 다시 보냅니다 |
 | `images[].sortOrder` | number | 노출 순서, 0이 대표 사진 |
 | `totalCount` | number | **객실 타입별 보유 수량**. `rooms` 한 줄은 실제 방 1개가 아니라 객실 타입 1개이고, 같은 날짜에 이 수만큼 예약을 받습니다 (LDP-62). 🆕 = 그 객실 종류의 **ACTIVE 호실 수**이며 호실 추가·점검(4.14·4.16)으로만 바뀝니다 (LDP-89) |
@@ -1096,6 +1112,7 @@ hotel-service가 소유합니다(메인 DB `notices`, V12). **조회는 로그�
 | `body` | string | 본문 (1~10,000자). **일반 텍스트** — 화면은 HTML로 해석하지 말고 줄바꿈만 살려 표시(`white-space: pre-line`) |
 | `category` | string | `NOTICE`(안내) / `EVENT`(이벤트) / `MAINTENANCE`(점검) — 화면에서 한글로 표시 |
 | `isPinned` | boolean | 중요 공지 — 목록 맨 위 |
+| 🆕 `hotelId` | number \| null | 대상 지점. `null`이면 전체 공지 (LDP-188, V14) |
 | `createdByAdminId` | number \| null | 작성 직원. seed로 넣은 공지는 `null` |
 | `createdAt` | string | 작성일 (ISO 8601) — 화면의 날짜 |
 | `updatedAt` | string | 마지막 수정 시각 |
@@ -1107,6 +1124,7 @@ hotel-service가 소유합니다(메인 DB `notices`, V12). **조회는 로그�
 |---|---|---|---|
 | `page` | number | X | 페이지 (1부터) |
 | `size` | number | X | 한 페이지 개수 (기본 20, 최대 100). 메인 "새로운 소식"은 `page=1&size=3` |
+| 🆕 `hotelId` | number | X | 주면 **그 지점 공지 + 전체 공지**만. 호텔 상세 "지점 소식"·공지 지점 필터에서 사용 |
 
 ```shell
 curl --request GET --url "http://localhost:3000/api/notices?page=1&size=3"
@@ -1143,6 +1161,7 @@ curl --request GET --url "http://localhost:3000/api/notices?page=1&size=3"
 | `body` | string | O | 1~10,000자 |
 | `category` | string | O | `NOTICE` / `EVENT` / `MAINTENANCE` |
 | `isPinned` | boolean | X | 생략하면 `false` |
+| 🆕 `hotelId` | number \| null | X | 대상 지점. 본사: 생략하거나 `null`이면 전체 공지. 지점 관리자: 자기 지점으로 고정되고, 전체(`null`)나 다른 지점을 넣으면 403 |
 
 ```shell
 curl --request POST \
@@ -1166,7 +1185,10 @@ curl --request POST \
 |---|---|---|
 | 400 | - | 제목·본문 길이, 분류 값이 잘못됨 (ValidationPipe 메시지 배열) |
 | 401 / 403 | - | 작성·수정·삭제를 비로그인·고객 토큰으로 호출 |
+| 403 | 🆕 `ADMIN_ROLE_FORBIDDEN` | 직원(`STAFF`)이 작성·수정·삭제 |
+| 403 | 🆕 `ADMIN_HOTEL_FORBIDDEN` | 지점 관리자가 전체 공지·다른 지점 공지를 작성·수정·삭제 |
 | 404 | `NOTICE_NOT_FOUND` | 없는 공지 |
+| 404 | 🆕 `HOTEL_NOT_FOUND` | 없는 지점을 대상으로 지정 |
 | 503 | `HOTEL_SERVICE_UNAVAILABLE` | hotel-service 연결 실패 |
 
 > 첫 공지 6건은 seed가 `notices`가 비어 있을 때만 넣습니다(예전 `frontend/src/data/notices.ts` 내용, 날짜 그대로). 관리자가 공지를 고친 뒤 시드를 다시 실행해도 덮어쓰지 않습니다.
@@ -2036,7 +2058,7 @@ payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_ou
 ## 7. ChatBotService API
 
 ### 7.1 `POST /api/chat-bots/messages` — 챗봇에게 메시지 전송
-인증 불필요(토큰 선택). 토큰이 있으면 DynamoDB에 대화 이력 저장, 없으면 1회성. **IP당 분당 10회 제한.**
+인증 불필요(토큰 선택). 토큰이 있으면 DynamoDB에 대화 이력 저장, 없으면 1회성. **IP당 분당 10회 제한.** 🆕 `message`는 **최대 500자**, 넘으면 400 (LDP-212).
 
 ```shell
 curl --request POST \

@@ -46,7 +46,7 @@ flowchart LR
         PD["/mypage/payments/:id"]
     end
 
-    subgraph ADMIN["관리자 /admin (ADMIN 권한)"]
+    subgraph ADMIN["관리자 /admin (직급별 권한)"]
         AL["/admin/login"]
         AD["/admin 대시보드"]
         AU["/admin/users"]
@@ -56,6 +56,7 @@ flowchart LR
         ARD["/admin/hotels/:hotelId/rooms/:roomId"]
         ARA["/admin/room-assignments"]
         ARV["/admin/reservations"]
+        ANT["/admin/notices"]
     end
 
     ROOT --> HOTELS --> HD
@@ -80,15 +81,18 @@ flowchart LR
 | C-01 | 공통 레이아웃 (헤더/푸터/모바일 독) | – | RootLayout | 전체 | `layouts/RootLayout.tsx` |
 | C-02 | 채팅상담 위젯 | (전 화면 플로팅) | RootLayout | 전체 | `components/ChatWidget.tsx` |
 | U-01 | 메인 | `/` | RootLayout | 전체 | `pages/MainPage.tsx` |
-| U-02 | 브랜드 가치 | `/philosophy/:slug` | RootLayout | 전체 | `pages/PhilosophyPage.tsx` *(준비 중)* |
+| U-02 | 브랜드 가치 | `/philosophy/:slug` | RootLayout | 전체 | `pages/PhilosophyPage.tsx` |
 | U-03 | 호텔 목록 | `/hotels` | RootLayout | 전체 | `pages/HotelsPage.tsx` |
 | U-04 | 호텔 상세 | `/hotels/:hotelId` | HotelLayout | 전체 | `pages/HotelDetailPage.tsx` |
 | U-05 | 객실 안내 (STAY) | `/hotels/:hotelId/stay` | HotelLayout | 전체 | `pages/HotelStayPage.tsx` |
 | U-06 | 객실 상세 | `/hotels/:hotelId/rooms/:roomId` | HotelLayout | 전체 | `pages/RoomDetailPage.tsx` |
 | U-07 | 수영장 안내 (WATERS) | `/hotels/:hotelId/waters` | HotelLayout | 전체 | `pages/HotelWatersPage.tsx` |
-| U-08 | 공지사항 | `/notices` | RootLayout | 전체 | `pages/NoticesPage.tsx` *(준비 중)* |
+| U-08 | 공지사항 | `/notices` | RootLayout | 전체 | `pages/NoticesPage.tsx` |
 | U-09 | 로그인 | `/login` | RootLayout | 전체 | `pages/LoginPage.tsx` |
 | U-10 | 회원가입 | `/signup` | RootLayout | 전체 | `pages/SignupPage.tsx` |
+| U-11 | 🆕 카카오 콜백 | `/auth/kakao/callback` | RootLayout | 전체 | `pages/KakaoCallbackPage.tsx` |
+| U-12 | 🆕 카카오 회원가입 | `/auth/kakao/signup` | RootLayout | 전체 | `pages/KakaoSignupPage.tsx` |
+| U-13 | 🆕 없는 주소 | `*` | RootLayout | 전체 | `pages/NotFoundPage.tsx` |
 | R-01 | 객실예약 (1) 호텔/날짜/인원 선택 | `/reservation` | RootLayout | 회원 | `pages/ReservationPage.tsx` |
 | R-02 | 객실예약 (2) 객실 선택 | `/reservation/rooms` | RootLayout | 회원 | `pages/RoomSelectionPage.tsx` |
 | R-03 | 객실예약 (3) 옵션 선택 | `/reservation/options` | RootLayout | 회원 | `pages/ReservationOptionsPage.tsx` |
@@ -105,14 +109,15 @@ flowchart LR
 | M-07 | 결제 내역 | `/mypage/payments` | AccountLayout | 회원 | `pages/PaymentsPage.tsx` |
 | M-08 | 결제 상세 | `/mypage/payments/:paymentId` | AccountLayout | 회원 | `pages/PaymentDetailPage.tsx` |
 | A-01 | 관리자 로그인 | `/admin/login` | 단독 | 전체 | `admin/pages/AdminLoginPage.tsx` |
-| A-02 | 대시보드 | `/admin` | AdminLayout | ADMIN | `admin/pages/AdminDashboardPage.tsx` |
-| A-03 | 유저 관리 (목록) | `/admin/users` | AdminLayout | ADMIN | `admin/pages/AdminUsersPage.tsx` |
-| A-04 | 유저 상세 | `/admin/users/:userId` | AdminLayout | ADMIN | `admin/pages/AdminUserDetailPage.tsx` |
-| A-05 | 호텔 관리 (목록) | `/admin/hotels` | AdminLayout | ADMIN | `admin/pages/AdminHotelsPage.tsx` |
-| A-06 | 호텔 상세 / 객실 등록 | `/admin/hotels/:hotelId` | AdminLayout | ADMIN | `admin/pages/AdminHotelDetailPage.tsx` |
-| A-07 | 객실 상세 / 수정·삭제 · 호실 관리 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminLayout | ADMIN | `admin/pages/AdminRoomDetailPage.tsx`, `admin/components/AdminRoomUnitsCard.tsx` |
-| A-08 | 호실 배정 | `/admin/room-assignments` | AdminLayout | ADMIN | `admin/pages/AdminRoomAssignmentsPage.tsx` |
-| A-09 | 예약 관리 (대리 예약·직원 취소·투숙 연장) | `/admin/reservations` | AdminLayout | ADMIN | `admin/pages/AdminReservationsPage.tsx`, `admin/components/AdminProxyBookingForm.tsx`, `admin/components/AdminReservationActionPanel.tsx` |
+| A-02 | 대시보드 | `/admin` | AdminLayout | 직급별 | `admin/pages/AdminDashboardPage.tsx` |
+| A-03 | 유저 관리 (목록) | `/admin/users` | AdminLayout | 직급별 | `admin/pages/AdminUsersPage.tsx` |
+| A-04 | 유저 상세 | `/admin/users/:userId` | AdminLayout | 직급별 | `admin/pages/AdminUserDetailPage.tsx` |
+| A-05 | 호텔 관리 (목록) | `/admin/hotels` | AdminLayout | 직급별 | `admin/pages/AdminHotelsPage.tsx` |
+| A-06 | 호텔 상세 / 객실 등록 | `/admin/hotels/:hotelId` | AdminLayout | 직급별 | `admin/pages/AdminHotelDetailPage.tsx` |
+| A-07 | 객실 상세 / 수정·삭제 · 호실 관리 | `/admin/hotels/:hotelId/rooms/:roomId` | AdminLayout | 직급별 | `admin/pages/AdminRoomDetailPage.tsx`, `admin/components/AdminRoomUnitsCard.tsx` |
+| A-08 | 호실 배정 | `/admin/room-assignments` | AdminLayout | 직급별 | `admin/pages/AdminRoomAssignmentsPage.tsx` |
+| A-09 | 예약 관리 (대리 예약·직원 취소·투숙 연장) | `/admin/reservations` | AdminLayout | 직급별 | `admin/pages/AdminReservationsPage.tsx`, `admin/components/AdminProxyBookingForm.tsx`, `admin/components/AdminReservationActionPanel.tsx` |
+| A-10 | 🆕 공지 관리 | `/admin/notices` | AdminLayout | 본사·지점 관리자 | `admin/pages/AdminNoticesPage.tsx` |
 
 > **접근 권한 참고**
 > - "회원" 화면은 별도 라우트 가드 없이, API 호출이 401을 받으면 리프레시 토큰(쿠키)으로 액세스 토큰을 재발급해 같은 요청을 한 번 다시 보냅니다(`authorizedFetch`, #253 PR #254 — 15분 지나도 화면을 보던 중 튕기지 않음). 재발급도 실패하면 `/login` 으로 이동합니다. 헤더/메인의 `예약하기` 버튼은 비로그인 시 `/login` 으로 연결됩니다.
@@ -223,6 +228,8 @@ flowchart LR
 | --- | --- | --- |
 | (1) | 히어로 | 배경은 서울점 대표 사진 + 글자 가독성용 어두운 막 (사진이 없으면 그라디언트, #90). 브랜드 카피 + `예약하기` 버튼 (로그인 시 `/reservation`, 비로그인 시 `/login` → 로그인 후 `/reservation`) |
 | (2) | 호텔 소개 | 호텔 카드(대표 사진/지역/호텔명/요약) 3개. 사진이 없으면 호텔별 색 그라디언트 (#90). 카드 클릭 시 `/hotels/:hotelId`, `전체 호텔 보기 →` 클릭 시 `/hotels` |
+
+> 🆕 **현재 화면 (2026-11-05 갱신):** 아래 그림은 준비 중이던 때의 기록입니다. 브랜드 가치는 가치별 내용과 사진을 보여주고, 공지사항은 API로 목록을 읽어 지점 필터(전체·서울점·부산점·제주점)로 나눠 보여줍니다 (PR #286, #298, #386).
 
 ### U-02. 브랜드 가치 (`/philosophy/:slug`) · U-08. 공지사항 (`/notices`)
 
@@ -455,6 +462,19 @@ flowchart LR
 > - `SIGNUP_COMPLETED_LOGIN_REQUIRED`(503): 가입은 끝났고 로그인 토큰만 못 받은 경우 → `/login` 으로 이동하며 `가입이 완료됐어요. 로그인해 주세요.` 표시 (보던 화면은 로그인 후 그대로 돌아감)
 > - `SIGNUP_FAILED`(503): 가입되지 않음 → `일시적인 오류로 가입하지 못했어요. 잠시 후 다시 시도해 주세요.` (같은 이메일로 다시 가입 가능)
 > - 그 외: 서버 메시지 (예: 이미 가입된 이메일)
+
+### 🆕 U-11 · U-12. 카카오 로그인 (`/auth/kakao/*`)
+
+로그인·회원가입 화면에 카카오 버튼이 있습니다.
+
+| 화면 | 내용 |
+| --- | --- |
+| U-11 콜백 | 제목 `카카오 로그인`. 처리 중 안내 → 기존 회원은 보던 화면으로, 처음 온 회원은 U-12로 이동. 취소·오류면 안내와 로그인 화면 링크 |
+| U-12 회원가입 | 제목 `카카오 회원가입`. 이메일은 카카오 값을 쓰고 이름·전화번호를 입력. 가입 정보 없이 들어오면 안내와 로그인 화면 링크 |
+
+### 🆕 U-13. 없는 주소 (`*`)
+
+제목 `페이지를 찾을 수 없습니다`, 버튼 `호텔 둘러보기` · `홈으로`. 화면 렌더링 오류는 Error Boundary가 별도 안내 화면을 보여줍니다 (PR #326).
 
 ---
 
@@ -924,6 +944,8 @@ R-04 예약 완료, M-05 예약 상세, M-06 결제 대기 화면에서 공통�
 | (2) | 상단 바 | 관리자 이름, `로그아웃`(→ `/admin/login`) |
 | (3) | 콘텐츠 영역 | 하위 화면 렌더링 |
 
+> 🆕 **직급별 메뉴 (PR #378):** 상단에 `서울점 · 지점 관리자`처럼 소속·직급을 표시합니다. 본사는 전체 메뉴, 지점 관리자는 유저 관리 제외, 직원은 대시보드·예약 관리·호실 배정만 봅니다. 숨긴 메뉴 주소나 다른 지점 주소로 들어오면 403 안내 카드가 나옵니다.
+
 ### A-01. 관리자 로그인 (`/admin/login`)
 
 ```text
@@ -1184,3 +1206,7 @@ R-04 예약 완료, M-05 예약 상세, M-06 결제 대기 화면에서 공통�
 | (4) | 예약 목록 | `GET /api/bookings`(관리자 전체). 번호, 회원, 지점·객실, 투숙 기간, 인원, 금액, 상태, 호실(진행 중인데 없으면 `미배정`), 비고(`대리 예약 (직원 이름)` / `#N의 연장` / `직원 취소: 사유`), 관리(`연장` = 예약 확정만, `취소` = 진행 중만) |
 
 > 오류 코드별 안내 (`api/adminReservations.ts`): `USER_NOT_FOUND`, `RESERVATION_NOT_FOUND`, `INVALID_RESERVATION_STATUS`, `ROOM_NOT_AVAILABLE`(매진·판매 중지), `FACILITY_NOT_AVAILABLE`(지점에 없는 편의시설), `INVALID_EXTENSION_DATES`, `INVALID_BOOKING_DATES`, `INVALID_CANCEL_REASON`, `USER_SERVICE_UNAVAILABLE` — 서버 메시지보다 먼저 직원이 다음에 할 일을 보여줌.
+
+### 🆕 A-10. 공지 관리 (`/admin/notices`)
+
+제목 `공지 관리`. 표에 `대상` 칸이 있습니다. 본사는 작성할 때 대상(전체 또는 지점)을 고르고, 지점 관리자는 자기 지점으로 고정되며 전체 공지는 `본사 공지`로 읽기만 합니다. 직원은 들어올 수 없습니다 (PR #298, #386).
