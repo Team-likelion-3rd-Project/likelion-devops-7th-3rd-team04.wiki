@@ -49,7 +49,7 @@ flowchart LR
   subgraph NOSQL["DynamoDB"]
     C["chat-bot-service<br/>ChatSessions · ChatMessages"]
   end
-  R[("Valkey<br/>Refresh Token")]
+  R[("Valkey<br/>Refresh Token · 🆕 조회 캐시")]
   Q[["결제결과 큐<br/>SQS FIFO"]]
   W[["웹훅 큐<br/>SQS Standard"]]
   T(("토스"))
@@ -292,7 +292,7 @@ LDP-62(V8)부터 `rooms` 한 줄은 실제 방이 아니라 **객실 종류**인
 | `reservations.room_id` | ✏️ `reservations.room_type_id` | 예약한 객실 종류 |
 | - | 🆕 `reservations.room_id` | 배정된 호실 (직원이 나중에 배정, 배정 전 NULL) |
 | `room_images.room_id` | ✏️ `room_images.room_type_id` | 사진은 객실 종류 기준 |
-| `room_images.image_base64` | ✏️ `room_images.object_key` | 이미지 파일은 저장소(dev MinIO · prod S3, 비공개 버킷)에 두고 경로(`room-types/{room_type_id}/{uuid}.{ext}`)만 저장. 보기·올리기는 hotel-service가 발급한 Presigned URL로 접근 (LDP-88) |
+| `room_images.image_base64` | ✏️ `room_images.object_key` | 이미지 파일은 저장소(dev MinIO · prod S3)에 두고 경로(`room-types/{room_type_id}/{uuid}.{ext}`)만 저장. 올리기는 hotel-service가 발급한 Presigned URL (LDP-88). 🆕 보기는 고정 URL `<IMAGE_BASE_URL>/<object_key>` — 운영은 CloudFront(버킷은 비공개), 온프레미스·로컬은 MinIO `room-types/*` 읽기 공개. `IMAGE_BASE_URL`이 없으면 Presigned URL(1시간) (LDP-224) |
 | `room_availabilities.room_id` | ✏️ `room_availabilities.room_type_id` | 날짜별 재고는 객실 종류 기준 |
 | `rooms.total_count` (직접 입력) | `room_types.total_count` (**ACTIVE 호실 수**) | 호실을 추가·점검·삭제할 때 같이 갱신. 직접 입력하지 않음 |
 
@@ -375,6 +375,26 @@ erDiagram
 | Valkey | `refresh:grace:{type}:{id}` | 토큰 교체 직후의 유예 토큰 |
 | Valkey | 🆕 `social:state:{state}` | 카카오 로그인 요청 확인값 → 돌아올 주소. 10분, 한 번 쓰면 삭제 (LDP-194) |
 | Valkey | 🆕 `social:signup:{token}` | 처음 온 카카오 회원의 가입 대기 정보(provider·회원번호·이메일). 10분, 가입하면 삭제 (LDP-194) |
+| Valkey | 🆕 `throttle:{이름:키}` | api-gateway 요청 제한 횟수. gateway가 여러 개여도 같은 한도로 셈 (LDP-187) |
+| Valkey | 🆕 `cache:hotel-service:v1:*` | hotel-service 조회 캐시 (아래 표, LDP-224) |
+
+### 🆕 hotel-service 조회 캐시 (LDP-224, PR #472)
+
+자주 읽고 드물게 바뀌는 데이터를 Valkey에 저장해 DB 조회를 줄입니다. 먼저 캐시를 읽고, 없으면 DB에서 읽어 저장합니다(cache-aside). 키 앞에는 `cache:hotel-service:v1:`가 붙습니다.
+
+| 키 | 내용 | 지우는 시점 |
+|---|---|---|
+| `hotels`, `hotel:{id}` | 호텔 목록·단건 | 호텔 수정 |
+| `hotel:{id}:rooms` | 객실 종류 목록 | 객실 종류 생성·수정·삭제, 호실 추가·점검(보유 수량 변경) |
+| `hotel:{id}:room:{roomId}` | 객실 종류 단건 | 객실 종류 수정·삭제, 호실 추가·점검 |
+| `hotel:{id}:facilities` | 편의시설 | 편의시설 생성 |
+| `notices:{ver}:hotel:{id}:page:{n}:size:{n}`, `notice:{id}` | 공지 목록·단건 | 공지 생성·수정·삭제 (목록은 `notices:version`을 올려 이전 키를 더 쓰지 않음) |
+
+- **캐시하지 않는 데이터:** 날짜별 재고(`room_availabilities`)와 예약은 정합성이 중요해서 매번 DB에서 읽습니다. 객실 검색도 객실 종류만 캐시에서 읽고 재고는 DB에서 읽습니다.
+- **유지 시간:** 기본 300초(`READ_CACHE_TTL_SECONDS`). 삭제를 놓쳤을 때의 안전장치입니다.
+- **Valkey 장애:** 명령이 200ms 안에 끝나지 않거나 실패하면 DB에서 읽습니다. 캐시 장애가 서비스 장애로 번지지 않습니다.
+- **시드 후:** seed가 DB를 직접 바꾸므로 `cache:hotel-service:*`만 골라 지웁니다. 같은 Valkey에 Refresh Token이 있어 전체 삭제(`FLUSHDB`)는 쓰지 않습니다.
+- **효과 측정:** `READ_CACHE_ENABLED=false`로 끄고 비교합니다. 적중률은 메트릭 `cache_requests_total{cache,result}`로 봅니다.
 
 ## 상태 모델
 
@@ -738,7 +758,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V7 | ✅ `payment_attempts.confirm_requested_at` 추가 — 승인 요청 시각으로 "결과 확인 중(CONFIRMING)"과 "결제 준비만 함" 구분 (#128, PR #129) |
 | V8 | ✅ `rooms.total_count`(보유 수량), `room_availabilities.booked_count`(예약 수) 추가, `is_available` = 판매 중지 전용 (#109, PR #132) |
 | V9 | ✅ LDP-82·83 확정 구조: `rooms` → `room_types` 이름 변경(객실 종류 컬럼 `room_type_id`), 실제 호실 `rooms` 생성(FK 10, UNIQUE (`hotel_id`, `room_number`)), `reservations`에 `room_type_id` 이름 변경·`room_id`(배정 호실)·`linked_reservation_id`(FK 11)·`created_by_admin_id`·`created_by_admin_name`·`cancelled_by_admin_id`·`cancel_reason` 추가, CHECK `total_count >= 0`. 시드가 보유 수량만큼 호실을 만들어 `total_count` = ACTIVE 호실 수로 맞춤 (#168, PR #182) |
-| V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191) |
+| V10 | ✅ `room_images.image_base64` 삭제 → `object_key`(저장소 경로) 추가 — 사진은 dev MinIO · prod S3, 보기·올리기는 Presigned URL. 기존 base64 사진은 옮길 수 없어 삭제(10-16 기준 0건) (#170, PR #191). 🆕 보기는 이후 고정 URL로 변경, 스키마 변경 없음 (LDP-224, PR #472) |
 | V11 | ✅ `pending_refunds`(환불 요청 대기열) 생성 — PK `reservation_id`, FK 12, (`completed_at`, `next_attempt_at`) Index (LDP-97, #236) |
 | V12 | ✅ `notices`(공지사항) 생성 — (`is_pinned`, `created_at`) Index. 첫 공지 6건은 seed가 비어 있을 때만 (LDP-147) |
 | V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
