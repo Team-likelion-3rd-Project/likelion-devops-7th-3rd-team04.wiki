@@ -208,6 +208,7 @@ erDiagram
     varchar created_by_admin_name "🆕 LDP-83 직원 이름 스냅샷, NULL 가능"
     int cancelled_by_admin_id "🆕 LDP-83 취소한 직원, admins 참조, NULL 가능"
     varchar cancel_reason "🆕 LDP-83 직원 취소 사유, NULL 가능"
+    varchar idempotency_key "🆕 V16 예약 생성 멱등 키, NULL 가능"
     datetime createdAt
     datetime updatedAt
   }
