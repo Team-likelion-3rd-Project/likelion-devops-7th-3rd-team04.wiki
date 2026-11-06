@@ -713,7 +713,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 
 ## 마이그레이션
 
-**현재 (2026-11-02):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V15**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-11-06):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V16**, 결제 DB는 **V4**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -764,6 +764,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
 | V14 | ✅ `notices`에 `hotel_id`(대상 지점, NULL = 전체 공지) 추가, FK 13 `fk_notices_hotel`(RESTRICT, FK가 Index 생성). 기존 공지는 전체 공지로 그대로 둠 (LDP-188, #384, PR #386) |
 | V15 | ✅ `social_accounts`(소셜 로그인 연결) 생성 — auth-service 소유라 `credentials`처럼 camelCase 컬럼, `userId`는 FK 없음, UNIQUE 2개. 기존 데이터 변경 없음 (LDP-194, #402, PR #416) |
+| V16 | ✅ `reservations.idempotency_key`(예약 생성 멱등 키, `VARCHAR(64)` NULL) + UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`). 503 뒤 다시 눌러도 같은 키면 처음 예약을 돌려줌. 기존 행·키 없는 예약(연장 예약)은 NULL이라 제약에 걸리지 않음. 컬럼 추가만 함 (LDP-240, #이슈번호, PR #505). 관리자 대리 예약도 같은 칸 사용, 스키마 변경 없음 (LDP-243, PR #510) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
