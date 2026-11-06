@@ -697,6 +697,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | `pg_webhook_inbox` | UNIQUE (`pg_event_key`), (`processed_at`) | 웹훅 중복 방지, 미처리 조회 |
 | 🆕 `admins` | `idx_admins_hotel` (`hotelId`) | 지점별 관리자 조회 (✅ 메인 V13, LDP-176) |
 | 🆕 `social_accounts` | UNIQUE `uk_social_accounts_provider_user` (`provider`, `providerUserId`), UNIQUE `uk_social_accounts_user_provider` (`userId`, `provider`) | 카카오 회원번호로 연결된 회원 찾기, 중복 연결 방지 (✅ 메인 V15, LDP-194) |
+| `reservations` | 🆕 UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`) | 같은 회원·같은 키의 예약 생성 요청은 1건만 (✅ 메인 V16, LDP-240·243) |
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
