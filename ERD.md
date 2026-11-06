@@ -3,7 +3,7 @@
 > **기준:** 3차 목표 구조. 2차 대비 변경점을 표시했습니다. 🆕 신규 · ✏️ 변경 · 표시 없음 = 2차 그대로
 > **근거:** 3차 저장소 `backend`의 TypeORM Entity 13개 + DynamoDB 2개(2차 최종 코드 `c6356bd`를 #34에서 이전), 「백엔드 메인 - 결제 분리 흐름」, TECHNICAL MEETING 2026-10-08(#14), 결제 API·DB 합의(2026-10-13)
 > **컬럼 이름:** 2차 코드의 실제 이름 그대로 씁니다(일부 camelCase). 새로 만드는 테이블과 컬럼은 snake_case입니다.
-> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29) · 지점별 공지 V14 #384 (LDP-188, 2026-10-29) · 소셜 로그인 연결 V15 #402 (LDP-194, 2026-11-02)
+> **관련 Issue:** #13 (LDP-11) · 작성 2026-10-08 · 현행화 #59 (2026-10-13) · V7·V8 반영 (2026-10-16) · 재고 규칙·마이그레이션 운영 규칙 보강 #139 (LDP-71, 2026-10-19) · 객실 구조 확정(객실 종류 `room_types` · 호실 `rooms` 분리, 이미지 경로 저장) #161 (LDP-82, 2026-10-19) · 예약 정책 반영(연장 연결, 대리 예약·직원 취소 기록, 결제 마감 규칙, 탈퇴 시 예약 처리) #162 (LDP-83, 2026-10-19) · 관리자 소속 지점·직급 V13 #359·#365 (LDP-176·178, 2026-10-29) · 지점별 공지 V14 #384 (LDP-188, 2026-10-29) · 소셜 로그인 연결 V15 #402 (LDP-194, 2026-11-02) · 내 예약·결제 목록 Index V17·결제 V5 (LDP-241, 2026-11-06)
 > **🆕 객실 구조 (LDP-82):** 아래 그림과 표는 확정된 **목표 이름**(`room_types`, `rooms`, `room_type_id`)으로 적었습니다. 실제 DB는 아직 V8 기준(`rooms` = 객실 종류)이고, 이름 변경·호실 테이블·이미지 경로, 그리고 LDP-83의 예약 칸 추가는 별도 이슈의 마이그레이션으로 반영합니다. 변경 전 → 후 대응은 「[객실 구조 이름 대응](#-객실-구조-이름-대응-ldp-82)」을 참고하세요.
 
 ## 목차
@@ -679,7 +679,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 
 | 테이블 | Index | 용도 |
 |---|---|---|
-| `reservations` | (`user_id`) | 내 예약 조회 |
+| `reservations` | ✏️ `idx_reservations_user_id_created_at` (`user_id`, `createdAt`) | 내 예약 조회 — 최신순 정렬·페이지 (✅ 메인 V17, 기존 (`user_id`) 대체, LDP-241) |
 | `reservations` | (`room_type_id`, `check_in_date`) | 객실 종류별 기간 조회 (V5, 이름 LDP-82) |
 | `reservations` | 🆕 (`room_id`, `check_in_date`) | 호실 배정 시 겹치는 예약 확인, 호실 현황 (✅ V9, 사용 LDP-89) |
 | 🆕 `rooms` | UNIQUE (`hotel_id`, `room_number`), (`room_type_id`, `status`) | 같은 지점 방 번호 중복 방지, 종류별 사용 가능 호실 조회 (✅ V9) |
@@ -689,7 +689,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | `payment_result_inbox` | UNIQUE (`event_id`) | 이벤트 중복 방지 |
 | `payments` | UNIQUE (`idempotency_key`), UNIQUE (`payment_key`), UNIQUE (`refund_idempotency_key`) | 멱등, PG 식별자 중복 방지 |
 | `payments` | UNIQUE `uk_approved_reservation` | 예약당 승인 결제 1건 |
-| `payments` | (`reservation_id`), (`user_id`) | 예약별·회원별 조회 |
+| `payments` | (`reservation_id`), ✏️ `idx_payments_user_id_paid_at` (`user_id`, `paid_at`) | 예약별 조회, 회원별 조회 — 최신순 정렬·페이지 (✅ 결제 V5, 기존 (`user_id`) 대체, LDP-241) |
 | `payments` | (`status`, `updatedAt`) | 대사 배치 (오래된 `PROCESSING`·`UNKNOWN`·`REFUND_*`) — ✅ 결제 V2, 사용 LDP-97 |
 | `payments` | 🆕 (`status`, `next_reconcile_at`) | 대사 배치가 다시 볼 때가 된 건 조회 (✅ 결제 V4, LDP-97) |
 | `payment_outbox` | (`published_at`, `created_at`) | 미발행 이벤트 조회 |
@@ -702,7 +702,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 
 > ⚠️ TypeORM `synchronize: true`는 서비스를 시작할 때마다 **Entity에 선언되지 않은 FK를 삭제합니다**. 그래서 FK와 Index는 해당 서비스를 `synchronize: false`로 바꾼 뒤 Flyway로만 적용합니다. (10-15 기준 모든 서비스 전환 완료, seed 스크립트 포함 — 아래 「마이그레이션」 참고)
 >
-> Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다. 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다.
+> Index 적용: `reservations`의 (`status`, `payment_due_at`)는 메인 V3, `payment_attempts`·`payment_result_inbox`의 UNIQUE는 메인 V4, `reservations(user_id)`·(`room_id`, `check_in_date`)는 메인 V5(#85, V2에서 누락된 것을 보강)에서 적용했습니다(`user_id`는 메인 V17에서 (`user_id`, `createdAt`)으로 교체). 결제 DB는 결제 V2 · V3에서 UNIQUE와 Index를 적용했습니다(회원별 Index는 결제 V5에서 (`user_id`, `paid_at`)으로 교체).
 
 ### 🆕 CHECK 제약 (메인 V8 · V13)
 
@@ -716,7 +716,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 
 ## 마이그레이션
 
-**현재 (2026-11-06):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V16**, 결제 DB는 **V4**까지 있습니다(develop 기준).
+**현재 (2026-11-06):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V17**, 결제 DB는 **V5**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -768,6 +768,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V14 | ✅ `notices`에 `hotel_id`(대상 지점, NULL = 전체 공지) 추가, FK 13 `fk_notices_hotel`(RESTRICT, FK가 Index 생성). 기존 공지는 전체 공지로 그대로 둠 (LDP-188, #384, PR #386) |
 | V15 | ✅ `social_accounts`(소셜 로그인 연결) 생성 — auth-service 소유라 `credentials`처럼 camelCase 컬럼, `userId`는 FK 없음, UNIQUE 2개. 기존 데이터 변경 없음 (LDP-194, #402, PR #416) |
 | V16 | ✅ `reservations.idempotency_key`(예약 생성 멱등 키, `VARCHAR(64)` NULL) + UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`). 503 뒤 다시 눌러도 같은 키면 처음 예약을 돌려줌. 기존 행·키 없는 예약(연장 예약)은 NULL이라 제약에 걸리지 않음. 컬럼 추가만 함 (LDP-240, #이슈번호, PR #505). 관리자 대리 예약도 같은 칸 사용, 스키마 변경 없음 (LDP-243, PR #510) |
+| V17 | ✅ `reservations`에 Index `idx_reservations_user_id_created_at` (`user_id`, `createdAt`) 추가, 기존 `idx_reservations_user_id`(V5) 삭제 — 내 예약 목록을 최신순으로 읽다가 페이지 크기만큼에서 멈춤(정렬 filesort 없음). `user_id`는 FK가 없어 Index를 지워도 막히지 않음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #이슈번호, PR #PR번호) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
@@ -791,6 +792,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V2 | ✅ `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
 | V3 | ✅ `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
 | V4 | ✅ `payments.status`에 `REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 추가(9종), `approved_reservation_id` 생성 컬럼·UNIQUE 다시 만들기(`REFUND_MANUAL_REQUIRED` 포함), `reconcile_attempts`·`next_reconcile_at` + (`status`, `next_reconcile_at`) Index, `payment_outbox.locked_until` + (`reservation_id`, `published_at`, `created_at`) Index (LDP-97, #236). ⚠️ 생성 컬럼·UNIQUE를 지웠다 다시 만드는 몇 초 동안 "예약당 승인 1건" 제약이 풀리므로 운영은 결제가 적은 시간대에 적용 |
+| V5 | ✅ `payments`에 Index `idx_payments_user_id_paid_at` (`user_id`, `paid_at`) 추가, 기존 `idx_payments_user_id`(V2) 삭제 — 내 결제 목록을 최신순·페이지로 읽을 때 정렬(filesort) 없이 읽음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #이슈번호, PR #PR번호) |
 
 > 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`, `reservations(reservationId)`)을 써야 합니다.
 
