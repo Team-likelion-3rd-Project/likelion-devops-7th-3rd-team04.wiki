@@ -626,11 +626,12 @@ sequenceDiagram
 
 | 테이블 | PK | 참조 | 비고 |
 |---|---|---|---|
-| ✏️ `reservations` | `reservationId` | `user_id`, `room_type_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가. 🆕 `room_id` = 배정된 호실(배정 전 NULL, LDP-82). 🆕 `linked_reservation_id` → reservations (FK, 연장), `created_by_admin_id`·`created_by_admin_name`(대리 예약), `cancelled_by_admin_id`·`cancel_reason`(직원 취소) (LDP-83) |
+| ✏️ `reservations` | `reservationId` | `user_id`, `room_type_id`, `room_id` (FK 없음) | `hotel_id`, `total_amount`는 스냅샷. `payment_due_at` 추가, status 2종 추가. 🆕 `room_id` = 배정된 호실(배정 전 NULL, LDP-82). 🆕 `linked_reservation_id` → reservations (FK, 연장), `created_by_admin_id`·`created_by_admin_name`(대리 예약), `cancelled_by_admin_id`·`cancel_reason`(직원 취소) (LDP-83), 🆕 `idempotency_key` = 예약 생성 멱등 키, 회원별 UNIQUE (V16, LDP-240) |
 | `reservation_facilities` | `reservationFacilityId` | `reservation_id` → reservations (FK), `facility_id` (FK 없음) | `facility_name`, `total_amount`는 스냅샷 |
 | 🆕 `payment_attempts` | `attempt_id` | `reservation_id` → reservations (FK) | 결제 시도별 기록. 시도마다 새 `pg_order_id`를 써서 재시도해도 토스 주문번호가 충돌하지 않음 |
 | 🆕 `payment_result_inbox` | `inbox_id` | `reservation_id` → reservations (FK), `attempt_id` → payment_attempts (FK) | SQS로 받은 결과 기록. `event_id` UNIQUE |
 | 🆕 `pending_refunds` | `reservation_id` | `reservation_id` → reservations (FK) | 환불 요청 대기열 (메인 V11, LDP-97). 취소·"예약이 끝난 뒤 승인"이 예약 상태 변경과 같은 트랜잭션으로 남기고, 환불 요청 워커가 결제 서비스에 전달될 때까지 재시도 |
+
 
 ### 결제 (payment-service · 결제 DB)
 
