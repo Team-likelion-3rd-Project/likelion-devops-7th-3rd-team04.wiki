@@ -1288,6 +1288,7 @@ curl --request GET \
 
 | 속성 | 위치 | 타입 | 필수 | 설명 |
 |---|---|---|---|---|
+| `Idempotency-Key` | header | string | N | 🆕 예약 시도마다 화면이 만드는 키(영문·숫자·`-`·`_` 1~64자). 503 뒤 다시 보낼 때 같은 키면 새로 만들지 않고 처음 예약을 돌려줌. 같은 키로 객실·날짜가 다르면 409 `IDEMPOTENCY_KEY_REUSED`, 형식이 틀리면 400 `INVALID_IDEMPOTENCY_KEY` (LDP-240) |
 | `roomId` | body | number | Y | 객실 PK |
 | `hotelId` | body | number | Y | 호텔 PK |
 | `checkInDate` | body | string | Y | 체크인 |
@@ -1734,6 +1735,7 @@ curl --request GET \
 | `userId` | body | number | Y | 예약할 회원 (없으면 404 `USER_NOT_FOUND`) |
 | `roomId`, `hotelId`, `checkInDate`, `checkOutDate`, `guestCount` | body | | Y | 5.2와 같음 |
 | `poolGuestCount`, `loungeGuestCount` | body | number | N | 5.2와 같음 |
+| `Idempotency-Key` | header | string | N | 🆕 5.2와 같음. 키는 예약 대상 회원 기준으로 구분 (LDP-243) |
 
 ```shell
 curl --request POST \
