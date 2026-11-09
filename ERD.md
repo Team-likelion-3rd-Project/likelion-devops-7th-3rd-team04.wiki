@@ -618,7 +618,7 @@ sequenceDiagram
 | ✏️ `room_types` | `room_type_id` | `hotel_id` → hotels (FK) | 객실 종류 (기존 `rooms`, LDP-82). `total_count` = 보유 수량 = ACTIVE 호실 수 |
 | 🆕 `rooms` | `room_id` | `room_type_id` → room_types (FK) | 실제 호실 (LDP-82). UNIQUE(`hotel_id`, `room_number`), `status` = ACTIVE / OUT_OF_SERVICE |
 | ✏️ `room_images` | `imageId` | `room_type_id` → room_types (FK) | ✏️ 파일은 저장소(MinIO · S3), DB에는 `object_key`(경로)만 저장 (LDP-82, 기존 `image_base64` 삭제) |
-| `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금 |
+| `facilities` | `facilityId` | `hotel_id` → hotels (FK) | 1인 1회 요금. 🆕 V18: 지점마다 수영장(성인) 77,000원 · 수영장 소인 44,000원 · 라운지(성인) 80,000원 · 라운지 소인 30,000원 |
 | `room_availabilities` | (`room_type_id`, `date`) 복합 PK | `room_type_id` → room_types (FK) | 날짜별 요금·예약 수(`booked_count`)·판매 중지(`is_available`). 남은 방 = `room_types.total_count - booked_count` (V8 #132, 이름 LDP-82) |
 | 🆕 `notices` | `notice_id` | `created_by_admin_id` (FK 없음, admins는 user-service) | 공지사항 (메인 V12, LDP-147). 분류 `NOTICE`/`EVENT`/`MAINTENANCE`, 중요 고정 `is_pinned`. 관리자 작성·수정·삭제(실제 삭제), 고객은 로그인 없이 조회. Index (`is_pinned`, `created_at`) = 고정 먼저·최신순 목록. 🆕 V14 대상 지점 `hotel_id` (NULL = 전체 공지, 본사만 작성) — 지점 관리자는 자기 지점 공지만 작성·수정·삭제, 지점 화면에는 그 지점 공지 + 전체 공지가 보임 (LDP-188) |
 
@@ -769,6 +769,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V15 | ✅ `social_accounts`(소셜 로그인 연결) 생성 — auth-service 소유라 `credentials`처럼 camelCase 컬럼, `userId`는 FK 없음, UNIQUE 2개. 기존 데이터 변경 없음 (LDP-194, #402, PR #416) |
 | V16 | ✅ `reservations.idempotency_key`(예약 생성 멱등 키, `VARCHAR(64)` NULL) + UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`). 503 뒤 다시 눌러도 같은 키면 처음 예약을 돌려줌. 기존 행·키 없는 예약(연장 예약)은 NULL이라 제약에 걸리지 않음. 컬럼 추가만 함 (LDP-240, #이슈번호, PR #505). 관리자 대리 예약도 같은 칸 사용, 스키마 변경 없음 (LDP-243, PR #510) |
 | V17 | ✅ `reservations`에 Index `idx_reservations_user_id_created_at` (`user_id`, `createdAt`) 추가, 기존 `idx_reservations_user_id`(V5) 삭제 — 내 예약 목록을 최신순으로 읽다가 페이지 크기만큼에서 멈춤(정렬 filesort 없음). `user_id`는 FK가 없어 Index를 지워도 막히지 않음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #이슈번호, PR #PR번호) |
+| V18 | ✅ 수영장 · 라운지 성인 · 소인 요금 분리 — 기존 시설 이름은 성인 요금으로 유지, 소인 시설 추가, 구조 변경 없음 (LDP-247) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 

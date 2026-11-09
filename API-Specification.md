@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-11-09: 🆕 수영장 · 라운지 소인 인원 `poolChildGuestCount` · `loungeChildGuestCount`(5.2 · 대리 예약), 시설별 인원 상한 400 `FACILITY_GUEST_COUNT_EXCEEDED` — LDP-247 #519
 > - 2026-11-05: 코드 대조 반영 — 🆕 관리자 지점·직급 권한(공통 규칙, LDP-176·178), 🆕 gRPC 호출 기한(공통 규칙, LDP-223), 객실 사진 `imageUrl` 고정 URL(4.4, LDP-224), 지점별 공지 `hotelId`(4.19, LDP-188), 챗봇 메시지 500자(7.1, LDP-212)
 > - 2026-11-02: 카카오 로그인 리뷰 후속(LDP-205 #424) — 2.11 `SOCIAL_STATE_INVALID` retryable false, `SOCIAL_LOGIN_FAILED`는 인가 코드 오류만·카카오 설정 오류는 503 `SOCIAL_PROVIDER_UNAVAILABLE`, 회원 정보 확인 장애 503 `SOCIAL_LOGIN_UNAVAILABLE`, 🆕 404 `SOCIAL_ACCOUNT_NOT_FOUND`, 2.8 인가 주소에 `scope`, 2.10 가입 직전 이메일 재확인·동시 요청은 한 번만 가입
 > - 2026-11-02: 🆕 카카오 로그인 — 인가 주소(2.8)·인가 코드 로그인(2.9)·추가 정보 입력 가입(2.10)·실패 코드(2.11), 로그인·가입·재발급 응답에 `socialProvider`(2.1), 카카오로 가입된 이메일로 이메일 가입 시 409 `SOCIAL_ACCOUNT_EXISTS`(2.1), 소셜 회원 비밀번호 변경 400 `SOCIAL_ACCOUNT_NO_PASSWORD`(2.7) — LDP-194 #402
@@ -1294,8 +1295,12 @@ curl --request GET \
 | `checkInDate` | body | string | Y | 체크인 |
 | `checkOutDate` | body | string | Y | 체크아웃 |
 | `guestCount` | body | number | Y | 투숙 인원 |
-| `poolGuestCount` | body | number | N | 수영장 이용 인원 |
-| `loungeGuestCount` | body | number | N | 라운지 이용 인원 |
+| `poolGuestCount` | body | number | N | 수영장 성인 이용 인원 |
+| `loungeGuestCount` | body | number | N | 라운지 성인 이용 인원 |
+| `poolChildGuestCount` | body | number | N | 🆕 수영장 소인(36개월~16세) 이용 인원 (LDP-247) |
+| `loungeChildGuestCount` | body | number | N | 🆕 라운지 소인(36개월~16세) 이용 인원 (LDP-247) |
+
+> 🆕 시설별 성인 + 소인 인원은 `guestCount`를 넘을 수 없습니다. 넘으면 400 (대리 예약은 `FACILITY_GUEST_COUNT_EXCEEDED`). 36개월 미만은 무료이며 입력하지 않습니다.
 
 ```shell
 curl --request POST \
@@ -1734,7 +1739,7 @@ curl --request GET \
 |---|---|---|---|---|
 | `userId` | body | number | Y | 예약할 회원 (없으면 404 `USER_NOT_FOUND`) |
 | `roomId`, `hotelId`, `checkInDate`, `checkOutDate`, `guestCount` | body | | Y | 5.2와 같음 |
-| `poolGuestCount`, `loungeGuestCount` | body | number | N | 5.2와 같음 |
+| `poolGuestCount`, `loungeGuestCount`, `poolChildGuestCount`, `loungeChildGuestCount` | body | number | N | 5.2와 같음 |
 | `Idempotency-Key` | header | string | N | 🆕 5.2와 같음. 키는 예약 대상 회원 기준으로 구분 (LDP-243) |
 
 ```shell
