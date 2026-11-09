@@ -1,7 +1,7 @@
 # System Architecture
 
 ## 개요
-![온프레미스 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/Onpremise-Architecture.jpg)
+![온프레미스 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/onprem-architecture.png)
 
 ![클라우드 (EC2 + kubeadm) 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/Cloud-Architecture-EC2-kubeadm.png)
 
