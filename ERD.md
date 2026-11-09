@@ -716,7 +716,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 
 ## 마이그레이션
 
-**현재 (2026-11-06):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V17**, 결제 DB는 **V5**까지 있습니다(develop 기준).
+**현재 (2026-11-09):** 메인 DB의 모든 테이블을 Flyway만 만들고, 모든 서비스가 `synchronize: false`입니다 (V6, #102). 메인 DB는 **V18**, 결제 DB는 **V5**까지 있습니다(develop 기준).
 
 | 서비스 | `synchronize` | 스키마 관리 |
 |---|---|---|
@@ -767,9 +767,9 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V13 | ✅ `admins`에 `hotelId`(소속 지점, 본사는 NULL)·`adminRole`(`SUPER`/`MANAGER`/`STAFF`, 기본 `STAFF`) 추가. 기존 관리자(seed 본사 계정)는 `SUPER`로 채움. CHECK `chk_admins_role_hotel`, Index `idx_admins_hotel`. seed가 지점 관리자 3개(서울·부산·제주)와 서울점 직원 1개를 만듦 (LDP-176, #359, PR #364) |
 | V14 | ✅ `notices`에 `hotel_id`(대상 지점, NULL = 전체 공지) 추가, FK 13 `fk_notices_hotel`(RESTRICT, FK가 Index 생성). 기존 공지는 전체 공지로 그대로 둠 (LDP-188, #384, PR #386) |
 | V15 | ✅ `social_accounts`(소셜 로그인 연결) 생성 — auth-service 소유라 `credentials`처럼 camelCase 컬럼, `userId`는 FK 없음, UNIQUE 2개. 기존 데이터 변경 없음 (LDP-194, #402, PR #416) |
-| V16 | ✅ `reservations.idempotency_key`(예약 생성 멱등 키, `VARCHAR(64)` NULL) + UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`). 503 뒤 다시 눌러도 같은 키면 처음 예약을 돌려줌. 기존 행·키 없는 예약(연장 예약)은 NULL이라 제약에 걸리지 않음. 컬럼 추가만 함 (LDP-240, #이슈번호, PR #505). 관리자 대리 예약도 같은 칸 사용, 스키마 변경 없음 (LDP-243, PR #510) |
-| V17 | ✅ `reservations`에 Index `idx_reservations_user_id_created_at` (`user_id`, `createdAt`) 추가, 기존 `idx_reservations_user_id`(V5) 삭제 — 내 예약 목록을 최신순으로 읽다가 페이지 크기만큼에서 멈춤(정렬 filesort 없음). `user_id`는 FK가 없어 Index를 지워도 막히지 않음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #이슈번호, PR #PR번호) |
-| V18 | ✅ 수영장 · 라운지 성인 · 소인 요금 분리 — 기존 시설 이름은 성인 요금으로 유지, 소인 시설 추가, 구조 변경 없음 (LDP-247) |
+| V16 | ✅ `reservations.idempotency_key`(예약 생성 멱등 키, `VARCHAR(64)` NULL) + UNIQUE `uk_reservations_user_idempotency_key` (`user_id`, `idempotency_key`). 503 뒤 다시 눌러도 같은 키면 처음 예약을 돌려줌. 기존 행·키 없는 예약(연장 예약)은 NULL이라 제약에 걸리지 않음. 컬럼 추가만 함 (LDP-240, #502, PR #505). 관리자 대리 예약도 같은 칸 사용, 스키마 변경 없음 (LDP-243, PR #510) |
+| V17 | ✅ `reservations`에 Index `idx_reservations_user_id_created_at` (`user_id`, `createdAt`) 추가, 기존 `idx_reservations_user_id`(V5) 삭제 — 내 예약 목록을 최신순으로 읽다가 페이지 크기만큼에서 멈춤(정렬 filesort 없음). `user_id`는 FK가 없어 Index를 지워도 막히지 않음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #506, PR #512) |
+| V18 | ✅ 수영장 · 라운지 성인 · 소인 요금 분리 — 테이블 구조는 그대로지만 **기존 행의 데이터를 바꿈**: `facilities` 수영장 30,000 → 77,000원, 라운지 50,000 → 80,000원으로 UPDATE, 지점마다 `수영장 소인`(44,000원) · `라운지 소인`(30,000원) INSERT. ⚠️ 배포하면 운영 DB의 시설 요금이 바뀜(이미 만든 예약의 금액 · 내역은 그대로). 기존 시설 이름은 성인 요금으로 유지해 배포 중 이전 서비스도 시설을 찾음 (LDP-247, #517, PR #519) |
 
 > V1~V8 설명의 `rooms`·`room_id`는 적용 당시 이름(= 지금의 객실 종류)입니다.
 
@@ -793,7 +793,7 @@ FK를 걸지 않는 참조: `credentials.userId`, 🆕 `social_accounts.userId`,
 | V2 | ✅ `payments` 변경: 신규 컬럼, status 대문자 전환(`paid`→`APPROVED`, `refunded`→`REFUNDED`), 생성 컬럼과 UNIQUE |
 | V3 | ✅ `payment_outbox`, `pg_webhook_inbox` 생성 (FK 9) |
 | V4 | ✅ `payments.status`에 `REFUND_MANUAL_REQUIRED`·`UNKNOWN_MANUAL_REQUIRED` 추가(9종), `approved_reservation_id` 생성 컬럼·UNIQUE 다시 만들기(`REFUND_MANUAL_REQUIRED` 포함), `reconcile_attempts`·`next_reconcile_at` + (`status`, `next_reconcile_at`) Index, `payment_outbox.locked_until` + (`reservation_id`, `published_at`, `created_at`) Index (LDP-97, #236). ⚠️ 생성 컬럼·UNIQUE를 지웠다 다시 만드는 몇 초 동안 "예약당 승인 1건" 제약이 풀리므로 운영은 결제가 적은 시간대에 적용 |
-| V5 | ✅ `payments`에 Index `idx_payments_user_id_paid_at` (`user_id`, `paid_at`) 추가, 기존 `idx_payments_user_id`(V2) 삭제 — 내 결제 목록을 최신순·페이지로 읽을 때 정렬(filesort) 없이 읽음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #이슈번호, PR #PR번호) |
+| V5 | ✅ `payments`에 Index `idx_payments_user_id_paid_at` (`user_id`, `paid_at`) 추가, 기존 `idx_payments_user_id`(V2) 삭제 — 내 결제 목록을 최신순·페이지로 읽을 때 정렬(filesort) 없이 읽음. Index만 바꿈 (LDP-241, 부하 테스트 11-06, #506, PR #512) |
 
 > 버전 번호와 파일 이름은 팀 규칙에 맞춰 조정합니다. SQL에서는 실제 컬럼 이름(예: `payments(paymentId)`, `reservations(reservationId)`)을 써야 합니다.
 
