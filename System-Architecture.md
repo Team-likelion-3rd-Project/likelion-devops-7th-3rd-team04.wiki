@@ -284,20 +284,20 @@
 
 - `localhost:5173` → `k8s-control-plane.<tailnet>.ts.net:30080`을 직접 호출하면 서로 다른 사이트라 Refresh Token 쿠키(`SameSite=Lax`)가 저장·전송되지 않습니다. 그래서 Vite 개발 서버가 `/api` 요청을 대신 전달하는 방식으로, 브라우저 입장에서는 같은 출처(`localhost`)로 호출합니다. 이 경우 백엔드 dev 설정에 CORS 허용이 필요하지 않습니다.
 
-### 클라우드 (AWS · EC2 + kubeadm)
+### 클라우드 (AWS 운영 환경)
 
 | 항목 | 설정 |
 | --- | --- |
-| 호스팅 | S3 정적 호스팅 + CloudFront (OAC로 CloudFront만 S3 접근 허용) — Terraform `81-frontend` 스택 |
-| 도메인 | `example.com` → CloudFront (도메인 구매 전에는 CloudFront 기본 주소 사용) |
-| API | `api.example.com` → ALB (WAF) → 워커 NodePort 30080 → api-gateway |
-| 배포 | `npm run build` → `dist/`를 S3에 업로드 → CloudFront 캐시 무효화 (자동화는 CI/CD 단계에서 구성) |
-| SPA 라우팅 | `/hotels/1` 같은 경로에서 새로고침해도 `index.html`을 돌려주도록 CloudFront 오류 응답(403·404 → `/index.html`, 200) 설정 필요 |
+| 호스팅 | S3 + CloudFront (OAC로 CloudFront만 S3 접근 허용) — Terraform `13-frontend` 스택 |
+| 도메인 | `meomulm.click` → CloudFront |
+| API 호출 | 빌드 시 `VITE_API_URL=https://api.meomulm.click` → ALB(WAF) → api-gateway. `meomulm.click`과 `api.meomulm.click`은 같은 사이트라 Refresh Token 쿠키(`SameSite=Lax`)가 전달되고, api-gateway `CORS_ORIGIN`으로 허용 |
+| 빌드 · 배포 | 릴리스 때 GitHub Actions `release.yml`이 운영 값(`infra/gitops/prod/frontend/values.yaml`)으로 빌드해 S3 `releases/<커밋 SHA>/`에 올림. gitops의 `version`이 바뀌면 CloudFront KeyValueStore 값이 바뀌고, CloudFront Function이 그 릴리스 폴더를 응답 |
+| 롤백 | gitops `values.yaml`의 `version`을 이전 릴리스 SHA로 바꾸는 PR (S3 수명 주기로 180일 안의 릴리스만) |
+| 결제 | `VITE_PAYMENT_MODE=TOSS`, 클라이언트 키는 Parameter Store에서 읽어 빌드에 넣음 (공개용 키) |
+| SPA 라우팅 | `/hotels/seoul` 같은 경로에서 새로고침해도 `index.html`을 돌려줌 |
 | 캐시 | `index.html`은 캐시하지 않고, 해시 파일명의 `assets/*`는 길게 캐시 |
 
-- **결정 필요 — 화면에서 API를 부르는 방식**
-  - A. CloudFront에 `/api/*` 동작(behavior)을 추가해 ALB로 전달: 화면과 API가 같은 출처라 쿠키·CORS 문제가 없고, 프론트 코드·빌드 변경이 필요 없습니다.
-  - B. 빌드 시 `VITE_API_URL=https://api.example.com` 지정 + api-gateway `CORS_ORIGIN` 설정: `example.com`과 `api.example.com`은 같은 사이트라 쿠키는 동작하지만, 도메인 구매 전 CloudFront 기본 주소(`*.cloudfront.net`)를 쓰는 동안에는 다른 사이트가 되어 쿠키가 동작하지 않습니다.
+> 2026-11-09 갱신: 처음 설계 때 "결정 필요"로 남겼던 API 호출 방식은 B안(`VITE_API_URL` + CORS)으로 운영 중입니다.
 
 ## CI/CD
 
