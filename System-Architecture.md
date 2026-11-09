@@ -303,7 +303,7 @@
 
 ### 온프레미스
 - GitHub에 push된 코드를 GitHub Actions가 온프레미스 GitLab으로 미러링합니다. GitLab Runner는 테스트 · 이미지 빌드 · 레지스트리 push를 하고, 배포 상태(이미지 태그 · 차트 revision)를 gitops 레포에 커밋합니다.
-- 클러스터 반영은 온프레미스 **ArgoCD**가 gitops 레포를 sync해서 처리합니다(pull 방식). 파이프라인에는 클러스터 자격 증명이 없습니다. (2026-10-21에 GitLab Agent(agentk) `helm upgrade` push 배포에서 전환)
+- 클러스터 반영은 온프레미스 **ArgoCD**가 gitops 레포를 sync해서 처리합니다(pull 방식). 파이프라인에는 클러스터 자격 증명이 없습니다. 
 - develop은 온프레미스(dev)에 배포합니다. main 브랜치의 운영 릴리스는 GitHub Actions(`release.yml`)가 맡고, GitLab은 운영에 배포하지 않습니다.
 - 테스트 · 빌드는 자동으로 실행하고, 배포는 수동 승인(`when: manual`)으로 실행합니다.
 - 파이프라인 흐름
