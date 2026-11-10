@@ -180,7 +180,7 @@ RAG 챗봇으로 호텔 정보를 묻고 예약까지 할 수 있는 호텔 예�
 | payment-service | Payment · Private App Subnet (AZ a · b) | `t3a.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
 | Lambda | Payment · Private App Subnet (VPC 연결, `50-payment-webhook`) | 서버리스 (Node.js 22) | - | 토스 웹훅 수신 후 SQS 엔드포인트로 적재, 즉시 200 응답 |
 
-- 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다. api-gateway 는 HPA 로 늘어납니다.
+- 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다. HPA(CPU 70%)로 api-gateway 4–14, hotel · booking 2–3, auth 2–5, Traefik 2–4 개 사이에서 늘어납니다 (부하 테스트 4차 결과, LDP-259). 챗봇 구성 요소(llm-service · n8n)는 platform 노드에서 실행합니다.
 - 노드 그룹은 Managed Node Group 이라 노드 교체 · drain 을 EKS 가 처리합니다. 노드 수는 Pending 파드를 보고 Cluster Autoscaler 가 조절합니다.
 - app 노드 그룹을 AZ 마다 따로 두는 이유: 그룹 하나가 두 AZ 에 걸치면 ASG `AZRebalance` 가 노드를 종료해 파드가 옮겨집니다 (부하 테스트 3차 때 Prometheus 노드 종료).
 - 클러스터 · 노드 그룹 · 애드온(vpc-cni · kube-proxy · coredns · eks-pod-identity-agent · aws-ebs-csi-driver)과 ArgoCD 설치까지 Terraform(`72-main-cluster-eks`)이 만들고, 나머지 클러스터 서비스는 ArgoCD 가 배포합니다. 노드에 Ansible 을 쓰지 않습니다.
@@ -259,7 +259,9 @@ RAG 챗봇으로 호텔 정보를 묻고 예약까지 할 수 있는 호텔 예�
 | --- | --- | --- | --- | --- |
 | Main DB | Main · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.medium` (HPA 최대일 때 연결 수 기준) | Multi-AZ (Primary + Standby) | 회원, 호텔, 객실, 예약, payment_attempts, 예약 inbox |
 | 결제 DB | Payment · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.micro` | Multi-AZ (Primary + Standby) | payments, payment_outbox, pg_webhook_inbox, payment_events |
-| Valkey | Main · Private DB Subnet (AZ a · b) | ElastiCache Valkey `cache.t4g.micro` | Primary + Replica, 자동 장애 전환 | Refresh Token |
+| Valkey | Main · Private DB Subnet (AZ a · b) | ElastiCache Valkey 8.2 `cache.t4g.micro` (전송 암호화 필수) | Primary + Replica, 자동 장애 전환 | Refresh Token, hotel-service 조회 캐시, api-gateway rate limit 카운터 |
+| DynamoDB | 리전 서비스 (Main VPC 게이트웨이 엔드포인트) | DynamoDB 온디맨드(`PAY_PER_REQUEST`) | `team04-hotel-ChatSessions` · `team04-hotel-ChatMessages` (`41-main-data`) | 챗봇 대화 세션 · 이력 |
+| 벡터 저장소 | 리전 서비스 | S3 Vectors (float32 · cosine) | 버킷 `team04-hotel-chatbot-vectors` · 인덱스 `hotel-docs` (🔒 `15-chatbot-vectors`) | llm-service RAG 벡터 인덱스 |
 
 - 메시지 큐 구성
 
@@ -273,6 +275,7 @@ RAG 챗봇으로 호텔 정보를 묻고 예약까지 할 수 있는 호텔 예�
 | 버킷 | 용도 | 접근 |
 | --- | --- | --- |
 | 프론트 정적 호스팅 | React 빌드 산출물 | CloudFront OAC만 허용 |
+| 객실 사진 (`team04-hotel-room-images`, `13-frontend`) | 객실 사진 `room-types/<객실 id>/<uuid>.<확장자>` (온프레미스 MinIO `room-images` 대응) | 보기: CloudFront `/room-types/*` 고정 URL(OAC), 업로드: hotel-service 가 서명한 presigned PUT |
 | 로그 버킷 | 장기 로그 보관 — 앱 로그 (`app-logs/`), VPC Flow Logs (`vpc-flow-logs/`), 결제 VPC Network Firewall flow 로그 (`network-firewall/`), ALB 액세스 로그 (`alb/`) | Fluent Bit 직접 전송, Athena 조회, Object Lock (GOVERNANCE 7일, 90일 보관) |
 | OIDC 발급자 | kubeadm 시기 자체 IRSA의 OIDC 발급자 정보 · JWKS. EKS 에서는 쓰지 않음 (정리 대기) | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
 | Prometheus 볼륨 | EBS gp2 10Gi (PVC). 오브젝트 스토리지는 아니지만 노드가 바뀌어도 지표를 유지하려고 둠. 클러스터와 함께 매일 지워짐 — destroy 때 `72` 가 남은 볼륨 정리 | EBS CSI 드라이버 |
