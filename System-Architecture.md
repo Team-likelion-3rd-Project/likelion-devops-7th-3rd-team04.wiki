@@ -328,6 +328,8 @@ RAG 챗봇으로 호텔 정보를 묻고 예약까지 할 수 있는 호텔 예�
 
 ## CI/CD
 
+![CI/CD 아키텍처도](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/cicd-architecture.png)
+
 ### 온프레미스
 - GitHub에 push된 코드를 GitHub Actions가 온프레미스 GitLab으로 미러링합니다. GitLab Runner는 테스트 · 이미지 빌드 · 레지스트리 push를 하고, 배포 상태(이미지 태그 · 차트 revision)를 gitops 레포에 커밋합니다.
 - 클러스터 반영은 온프레미스 **ArgoCD**가 gitops 레포를 sync해서 처리합니다(pull 방식). 파이프라인에는 클러스터 자격 증명이 없습니다. 
