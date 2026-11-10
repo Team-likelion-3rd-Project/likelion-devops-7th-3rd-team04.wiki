@@ -3,16 +3,24 @@
 ## 개요
 ![온프레미스 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/onprem-architecture.png)
 
-![클라우드 (EC2 + kubeadm) 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/Cloud-Architecture-EC2-kubeadm.png)
+![클라우드 (EKS) 아키텍처](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/cloud-architecture-EKS.png)
 
-{{전체 구조 요약}}
+> 전환 전 운영 구성(EC2 + kubeadm) 도면: [cloud-architecture-EC2-kubeadm.png](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/docs/images/cloud-architecture-EC2-kubeadm.png)
+
+RAG 챗봇으로 호텔 정보를 묻고 예약까지 할 수 있는 호텔 예약 웹서비스 "머묾"의 시스템 구조입니다.
+
+- **환경 2개:** 개발(dev)은 팀원 PC 의 VM 을 Tailscale 로 묶은 온프레미스 kubeadm 클러스터, 운영(prod)은 AWS `us-east-1` 입니다. 두 환경 모두 같은 Helm 차트(`backend-deploy/charts/backend`)를 ArgoCD 가 gitops 레포에서 pull 해 배포합니다.
+- **운영 구성:** 메인 앱은 EKS(1.35) 클러스터, 결제 서버는 분리된 Payment VPC 의 EC2 ASG 입니다. 메인 → 결제는 PrivateLink, 결제 → 메인은 SQS FIFO 로만 연결합니다. 프론트는 S3 + CloudFront, 챗봇 LLM 은 GCP Vertex AI 입니다.
+- **서비스:** api-gateway · auth · user · hotel · booking · chat-bot (메인, NestJS · gRPC), payment (결제), llm-service · n8n (챗봇), React SPA (프론트).
+- **이미지 흐름:** develop 에서 한 번 빌드 · 검증한 이미지(GHCR)를 운영 릴리스 때 재빌드 없이 ECR 로 복사합니다.
+- **인프라 코드:** 운영은 Terraform(Terragrunt) 스택으로 나눠 비용 때문에 매일 apply / destroy 하며, 재생성 후 사람 손이 들어가지 않는 것이 목표입니다. 온프레미스 노드는 Ansible 로 구성합니다.
 
 ## 단계별 환경
 | 단계 | 환경 | 배포 대상 | 배포 방식 |
 |------|------|-----------|-----------|
-| 1 | 온프레미스 VM (kubeadm 멀티노드) | {{develop}} | {{GitHub Actions → GitLab CI → GitLab Container Registry → gitops 레포 → ArgoCD (GitOps)}} |
-| 2 | AWS 3Tier (EC2 + kubeadm) | {{main}} | {{GitHub Actions → Gitlab + ArgoCD → ECR → EKS + GitOps}} |
-| 3 | AWS EKS/ECS (Terraform) | {{main}} | {{GitHub Actions + Terraform}} |
+| 1 | 온프레미스 VM (kubeadm 멀티노드) | develop | GitHub Actions → GitLab CI → GitLab Container Registry · GHCR → gitops 레포 → ArgoCD (GitOps) |
+| 2 | AWS 운영 (EC2 + kubeadm, Terraform + Ansible) — 2026-11-03 까지 | main (릴리스) | GitHub Actions `release.yml` → GHCR 이미지를 ECR 로 승격 → gitops 레포 → ArgoCD |
+| 3 | AWS 운영 (EKS, Terraform) — 2026-11-03 부터 **현재** | main (릴리스) | 2단계와 같음. ArgoCD 설치까지 Terraform 이 하고, 이후는 ArgoCD 가 gitops 를 pull |
 
 ## 네트워크 구조
 ### 온프레미스
@@ -66,7 +74,9 @@
 - DB · 결제 노드의 컨테이너는 `network_mode: host`로 실행합니다. Docker 포트 publish는 ufw를 우회하기 때문입니다.
 
 
-### 클라우드 (AWS · EC2 + kubeadm)
+### 클라우드 (AWS · EKS)
+> 2026-11-03 메인 클러스터를 EC2 + kubeadm 에서 EKS 로 전환했습니다. 전환 전 구성과의 차이는 각 표의 "kubeadm 시기" 행과 [운영환경 EC2 kubeadm → EKS 전환 계획](운영환경-EC2-kubeadm-→-EKS-전환-계획)을 보세요.
+
 - 역할별로 VPC 2개(Main · Payment)를 분리해 구성합니다.
 - VPC 간 Peering이나 Transit Gateway 없이, 메인 → 결제 호출만 PrivateLink로 허용합니다.
 - 연결 경로
@@ -74,29 +84,32 @@
 | 연결 | 경로 |
 | --- | --- |
 | 사용자 → 프론트엔드 | Route 53 → CloudFront → S3 (OAC) |
-| 사용자 → API | Route 53 (`api.example.com`) → IGW → ALB (WAF 연결) → 워커 NodePort 30080 |
-| 워커 → 컨트롤 플레인 | 내부 NLB `:6443` (AZ a·b·c) |
-| 노드 간 파드 통신 | Calico VXLAN (UDP 4789) |
+| 사용자 → API | Route 53 (`api.meomulm.click`) → IGW → ALB (WAF 연결) → ip 타입 Target Group → Traefik 파드 `:8000` (대상 등록은 AWS Load Balancer Controller 의 TargetGroupBinding) |
+| 노드 · 파드 → 컨트롤 플레인 | EKS private endpoint (워커 서브넷의 EKS 관리 ENI) |
+| 작업자 PC → 컨트롤 플레인 | EKS public endpoint (작업자 IP/32 만 허용, Access Entry 등록 주체만) — Terraform helm provider · kubectl |
+| 노드 간 파드 통신 | VPC CNI — 파드가 워커 서브넷의 VPC IP 를 받아 VPC 라우팅 그대로 (캡슐화 없음) |
+| (kubeadm 시기) 사용자 → API / 워커 → CP / 파드 통신 | ALB → 워커 NodePort 30080 / 내부 NLB `:6443` (AZ a·b·c) / Calico VXLAN (UDP 4789) |
 | 파드 → Main DB · Valkey | 같은 VPC의 Private DB Subnet으로 직접 경로 |
 | 메인 → 결제 (승인 · 환불 요청) | PrivateLink 인터페이스 엔드포인트 (사설 DNS) → NLB (Endpoint Service) → payment-service |
 | 결제 → 메인 (결제 결과 이벤트) | SQS FIFO (그룹 = 예약 ID) → 메인 워커가 소비 |
-| 토스 → 웹훅 | Route 53 (`pay-webhook`) → WAF → API Gateway → Lambda → SQS Standard → payment-service가 polling |
+| 토스 → 웹훅 | Route 53 (`pay-webhook`) → API Gateway HTTP API (스로틀링, WAF 없음 — HTTP API 미지원) → Lambda (결제 VPC) → SQS 엔드포인트 → SQS Standard → payment-service가 polling (`50-payment-webhook`) |
 | 결제 → 토스 API | Network Firewall (TLS SNI `api.tosspayments.com`만 허용) → NAT GW (DNS Firewall로 토스 API · AWS 도메인 외 이름 해석 차단, SG 443) |
 | 결제 → AWS 서비스 | 인터페이스 엔드포인트 (NAT 미경유), S3는 게이트웨이 엔드포인트 |
 | 메인 → AWS 서비스 | NAT GW, S3 · DynamoDB는 게이트웨이 엔드포인트 |
-| chat-bot-service → GCP llm-service | NAT GW → 인터넷 (HTTPS, 자체 IRSA OIDC 기반 WIF 인증) |
+| llm-service → GCP Vertex AI | NAT GW → 인터넷 (HTTPS). 인증은 WIF AWS Provider — Pod Identity 로 받은 AWS 자격 증명 → GCP STS → 서비스 계정 impersonate (kubeadm 시기에는 자체 IRSA OIDC 발급자 기반 WIF) |
 | 이미지 · 프론트 릴리스 | 모노레포 main GitHub Actions (`release.yml`, OIDC 릴리스 Role) → develop에서 검증한 GHCR 이미지를 ECR로 복사 · 프론트 빌드를 S3 `releases/<SHA>/`에 업로드 → gitops 릴리스 PR |
 | 메인 클러스터 배포 | ArgoCD root 앱(`prod-apps`)이 GitHub gitops 레포 `main` 브랜치의 `envs/prod`를 pull (릴리스 PR merge 후 반영) |
-| 메인 워커 → ECR | kubelet ecr-credential-provider (워커 Role, team04-hotel/* pull 만, imagePullSecret 없음) |
+| 메인 노드 → ECR | 노드 Role (`AmazonEC2ContainerRegistryPullOnly`, imagePullSecret 없음). kubeadm 시기에는 kubelet ecr-credential-provider + 워커 Role (team04-hotel/* pull 만) |
 | 결제 서버 배포 | gitops merge → GitHub Actions (OIDC) → Parameter Store release 기록 → 결제 서버 pull agent가 읽어 Flyway · 교체 |
 | 로그 | 메인: Fluent Bit → CloudWatch Logs · S3 로그 버킷 / 결제: docker awslogs → CloudWatch Logs (Logs 인터페이스 엔드포인트) |
 | 지표 | 메인: 클러스터 안 kube-prometheus-stack / 결제: Alloy → Managed Prometheus (APS 인터페이스 엔드포인트), 메인 Grafana가 SigV4로 조회 / RDS · Valkey: CloudWatch |
 
 - 모든 노드는 Private Subnet에 배치되어 퍼블릭 IP 없이 VPC 대역의 사설 IP를 가지게 됩니다.
 - 외부에서 들어오는 진입점은 CloudFront, ALB, API Gateway 세 곳뿐입니다.
-- 각 pod들은 Calico VXLAN 오버레이의 10.0.0.0/16 대역의 네트워크 주소를 가지게 됩니다. (Service 대역 10.96.0.0/12)
-- 보안 그룹 체인: ALB SG → 워커 SG (NodePort 30080) → Main DB · Valkey SG | 워커 SG → 내부 NLB → CP SG (6443) | NLB (PrivateLink) → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG · Lambda SG (443) — 상세 규칙은 [보안 그룹 계층 설계](보안-그룹-계층-설계)
-- 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
+- 각 파드는 VPC CNI 가 워커 서브넷(/19)에서 할당한 VPC IP 를 가집니다. prefix delegation 을 켜서 노드당 최대 110개 파드를 올립니다. (kubeadm 시기에는 Calico VXLAN 오버레이 10.0.0.0/16, Service 대역 10.96.0.0/12)
+- 보안 그룹 체인: ALB SG → 워커 SG (Traefik 파드 `:8000`, ip 대상) → Main DB · Valkey SG | 노드 = 워커 SG + EKS 클러스터 SG (컨트롤 플레인 ↔ 노드 · 파드, 노드 ↔ 노드) | 워커 SG → PrivateLink ENI SG (3004) → NLB → 결제 앱 SG → 결제 DB SG | 엔드포인트 SG ← 결제 앱 SG · Lambda SG (443) — 상세 규칙은 [보안 그룹 계층 설계](보안-그룹-계층-설계)
+- VPC CNI 파드는 노드 ENI 의 SG 를 쓰므로, 파드 → DB · Valkey · PrivateLink 트래픽의 출처는 워커 SG 로 보입니다. 노드 간 · 컨트롤 플레인 ↔ 노드 통신은 EKS 클러스터 SG 가 허용합니다.
+- (kubeadm 시기) 노드 간 허용 포트: Calico VXLAN UDP 4789 (워커↔워커, 워커↔CP) | kubelet TCP 10250 (CP → 워커) | etcd TCP 2379-2380 (CP 간)
 - DNS Firewall은 인터페이스 엔드포인트 · RDS의 private DNS 질의도 걸러내므로 `*.amazonaws.com`, `*.ec2.internal`을 함께 허용합니다. NAT로 나가는 외부 도메인은 `api.tosspayments.com`뿐입니다.
 - 결제 VPC의 VPC Flow Logs는 로그 버킷 `vpc-flow-logs/`에 저장합니다.
 - 결제 VPC의 외부행 트래픽(egress)은 결제 VPC 안 Network Firewall(분산형)을 거쳐 NAT로 나갑니다. SG는 포트(443)만 제한하므로, IP 직접 접속 · 허용 목록 밖 도메인 · 평문 HTTP는 Network Firewall이 TLS SNI 허용 목록으로 차단합니다.
@@ -109,13 +122,13 @@
 
 | VPC | CIDR | AZ | 구성 |
 | --- | --- | --- | --- |
-| Main | 10.10.0.0/16 | a · b · c | 컨트롤 플레인 3대 (etcd 쿼럼), 워커 · ALB · NAT · DB는 a · b |
+| Main | 10.10.0.0/16 | a · b | EKS 노드 그룹 (platform a · b, app a · b), EKS 관리 ENI, ALB · NAT · DB (kubeadm 시기에는 컨트롤 플레인 3대를 위해 c 까지 사용) |
 | Payment | 10.20.0.0/16 | a · b | payment-service ASG, NAT, Network Firewall 엔드포인트, NLB, 인터페이스 엔드포인트, 결제 DB Multi-AZ |
 
 | VPC | 서브넷 | AZ | CIDR | 라우팅 |
 | --- | --- | --- | --- | --- |
 | Main | public | a · b | 10.10.0.0/24 · 10.10.1.0/24 | IGW |
-| Main | cp | a · b · c | 10.10.4.0/24 · 10.10.5.0/24 · 10.10.6.0/24 | NAT |
+| Main | cp | a · b · c | 10.10.4.0/24 · 10.10.5.0/24 · 10.10.6.0/24 | NAT — kubeadm 컨트롤 플레인 전용. EKS 에서는 쓰지 않음 (`enable_control_plane_subnets` 기본값 true 로 아직 생성됨, 정리 대기) |
 | Main | db | a · b | 10.10.8.0/24 · 10.10.9.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
 | Main | worker | a · b | 10.10.32.0/19 · 10.10.64.0/19 | NAT |
 | Payment | public | a · b | 10.20.0.0/24 · 10.20.1.0/24 | IGW |
@@ -125,8 +138,8 @@
 | Payment | db | a · b | 10.20.12.0/24 · 10.20.13.0/24 | NAT 없음 (VPC 내부 + 게이트웨이 엔드포인트) |
 
 - VPC CIDR은 서로, 그리고 Pod(10.0.0.0/16) · Service(10.96.0.0/12) · Tailscale(100.64.0.0/10) · 온프레미스(192.168.0.0/16) 대역과 겹치지 않게 잡았습니다.
-- worker 서브넷은 EKS 전환 시 VPC CNI가 파드에 VPC IP를 직접 할당하는 것을 대비해 /19로 크게 잡았습니다.
-- 개발 기간에는 비용 절감을 위해 NAT를 VPC당 1개(AZ a)만 둡니다. 운영 시연 시 Main · Payment는 AZ별 NAT(a · b)로 전환합니다. (`20-network`의 `single_nat_gateway` 변수) 결제 VPC의 Network Firewall 엔드포인트 수도 NAT와 같이 1개(a) / 2개(a · b)로 바뀝니다.
+- worker 서브넷은 VPC CNI가 파드에 VPC IP를 직접 할당하므로 /19로 크게 잡았습니다 (처음부터 EKS 전환을 대비한 크기).
+- NAT는 Main · Payment 모두 AZ별(a · b)로 둡니다. 한 AZ 장애에도 egress가 이어지게 하려는 것으로, 결제 VPC의 Network Firewall 엔드포인트도 AZ별 2개입니다. 비용을 줄일 때만 `20-network`의 `single_nat_gateway = true`로 VPC당 1개(a)로 줄입니다. 이 경우 결제 NFW 엔드포인트도 a 하나라 a 장애 때 b의 결제 서버도 토스 API를 호출하지 못합니다. (LDP-259부터 기본값 false — 이전에는 개발 기간 비용 때문에 true)
 
 ## 컴퓨트
 
@@ -154,26 +167,27 @@
   - Flyway가 실패하면 payment-service는 이전 버전으로 계속 동작합니다.
 - 토스 웹훅 수신기는 운영 Lambda 코드(`50-payment-webhook/lambda/index.mjs`)를 복제하지 않고 그대로 Node 22 컨테이너에서 실행합니다. 같은 rate limit(20/s, 순간 40)과 timeout(8초)을 적용합니다.
 
-### 클라우드 (AWS · EC2 + kubeadm)
-- 메인 앱은 EC2 위에 kubeadm으로 직접 구성한 Kubernetes 클러스터에서 실행합니다.
+### 클라우드 (AWS · EKS)
+- 메인 앱은 EKS 1.35 클러스터에서 실행합니다. 컨트롤 플레인과 etcd 는 AWS 가 관리합니다.
 - 결제 서버는 클러스터와 분리된 Payment VPC의 EC2 Auto Scaling Group에서 실행합니다.
 - 노드 구성
 
 | 구분 | 위치 | 인스턴스 | 수량 | 역할 |
 | --- | --- | --- | --- | --- |
-| 컨트롤 플레인 | Main · Private CP Subnet (AZ a · b · c) | `t3a.medium` | 3 | kube-apiserver, etcd (스택형) |
-| 워커 노드 | Main · Private Worker Subnet (AZ a · b) | `t3a.large` (amd64) | 2 (ASG) | 메인 서비스 6개 파드, ArgoCD, ESO |
+| EKS 컨트롤 플레인 | AWS 관리 (워커 서브넷에 관리 ENI) | - | - | kube-apiserver, etcd. 클러스터 시간당 요금 |
+| platform 노드 그룹 `platform-a` · `platform-b` | Main · Private Worker Subnet (AZ a · b 각각) | `t3a.large` (AL2023 amd64, unlimited) | AZ 마다 1 (고정) | 운영 도구 (kube-prometheus-stack · ArgoCD · Cluster Autoscaler · LB Controller · ESO · cert-manager 등), 챗봇. taint `dedicated=platform` 으로 앱 파드를 막음. Autoscaler · LB Controller · ESO · cert-manager · Alertmanager · 챗봇 등은 AZ 마다 1개씩 2개 |
+| app 노드 그룹 `app-a` · `app-b` | Main · Private Worker Subnet (AZ a · b 각각) | `t3a.large` (AL2023 amd64, unlimited) | AZ 마다 1~3 (Cluster Autoscaler) | 메인 서비스 파드, Traefik |
 | payment-service | Payment · Private App Subnet (AZ a · b) | `t3a.small` | 2 (ASG) | 결제 처리 + Outbox 발행기 |
-| Lambda | Webhook (VPC 밖) | 서버리스 | - | 토스 웹훅 수신 후 SQS 적재, 즉시 200 응답 |
+| Lambda | Payment · Private App Subnet (VPC 연결, `50-payment-webhook`) | 서버리스 (Node.js 22) | - | 토스 웹훅 수신 후 SQS 엔드포인트로 적재, 즉시 200 응답 |
 
-- 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다.
-- 컨트롤 플레인 3대를 AZ a · b · c에 나눠 배치해 AZ 하나가 장애 나도 etcd 쿼럼을 유지합니다.
-- kube-apiserver는 내부 NLB(`:6443`)를 단일 엔드포인트로 사용합니다.
-- 컨트롤 플레인 노드는 부팅 시 user-data가 Ansible을 실행해 CP-a init, CP-b·c join을 자동 수행합니다.
-- 워커 노드는 부팅 시 user-data로 join 토큰을 조회해 `kubeadm join`을 자동 수행합니다.
-- CNI는 Calico(VXLAN)를 사용합니다.
+- 메인 서비스는 api-gateway, auth, user, hotel, booking, chat-bot 6개이며 각각 파드로 배포합니다. api-gateway 는 HPA 로 늘어납니다.
+- 노드 그룹은 Managed Node Group 이라 노드 교체 · drain 을 EKS 가 처리합니다. 노드 수는 Pending 파드를 보고 Cluster Autoscaler 가 조절합니다.
+- app 노드 그룹을 AZ 마다 따로 두는 이유: 그룹 하나가 두 AZ 에 걸치면 ASG `AZRebalance` 가 노드를 종료해 파드가 옮겨집니다 (부하 테스트 3차 때 Prometheus 노드 종료).
+- 클러스터 · 노드 그룹 · 애드온(vpc-cni · kube-proxy · coredns · eks-pod-identity-agent · aws-ebs-csi-driver)과 ArgoCD 설치까지 Terraform(`72-main-cluster-eks`)이 만들고, 나머지 클러스터 서비스는 ArgoCD 가 배포합니다. 노드에 Ansible 을 쓰지 않습니다.
 - 파드는 ESO(External Secrets Operator)로 Secrets Manager의 값을 Kubernetes Secret으로 동기화합니다.
-- 파드의 AWS 권한은 자체 IRSA(공개 S3에 OIDC 발급자 · JWKS 게시, IAM OIDC provider 등록)로 부여합니다. 같은 OIDC로 GCP WIF 인증도 처리합니다.
+- 파드의 AWS 권한은 **EKS Pod Identity** 로 부여합니다. 파드 Role 은 `51-pod-roles` 에 있고, `72` 가 namespace · ServiceAccount 단위로 연결합니다. 노드 IMDS hop limit 을 1 로 두어 파드가 노드 Role 을 쓰지 못하게 합니다.
+- GCP Vertex AI 는 WIF AWS Provider 로 인증합니다 (Pod Identity 자격 증명 → GCP STS).
+- (kubeadm 시기, ~11-03) 컨트롤 플레인 `t3a.medium` × 3 (AZ a · b · c, 내부 NLB `:6443`)과 워커 `t3a.large` × 2 를 user-data + Ansible 로 init · join 했고, CNI 는 Calico VXLAN, 파드 권한은 자체 IRSA(공개 S3 OIDC 발급자)였습니다.
 - payment-service는 서버 안 pull agent(systemd timer, 1분 주기)가 Parameter Store release(`{image_tag, env}` JSON)를 읽어 ECR에서 pull · Flyway 마이그레이션 후 실행합니다. 부팅 때도 같은 agent가 배포합니다.
 - 새 버전은 서버마다 ASG Standby로 NLB에서 빠진 뒤 교체되고, 다른 서버가 Standby면 기다리며 AZ별로 시차를 둬 한 대씩 바뀝니다. 헬스 체크에 실패하면 이전 태그로 되돌립니다.
 
@@ -243,8 +257,8 @@
 
 | 구분 | 위치 | 엔진 · 사양 | 구성 | 저장 데이터 |
 | --- | --- | --- | --- | --- |
-| Main DB | Main · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.small` | Multi-AZ (Primary + Standby) | 회원, 호텔, 객실, 예약, payment_attempts, 예약 inbox |
-| 결제 DB | Payment · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.small` | Multi-AZ (Primary + Standby) | payments, payment_outbox, pg_webhook_inbox, payment_events |
+| Main DB | Main · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.medium` (HPA 최대일 때 연결 수 기준) | Multi-AZ (Primary + Standby) | 회원, 호텔, 객실, 예약, payment_attempts, 예약 inbox |
+| 결제 DB | Payment · Private DB Subnet (AZ a · b) | RDS MariaDB `db.t4g.micro` | Multi-AZ (Primary + Standby) | payments, payment_outbox, pg_webhook_inbox, payment_events |
 | Valkey | Main · Private DB Subnet (AZ a · b) | ElastiCache Valkey `cache.t4g.micro` | Primary + Replica, 자동 장애 전환 | Refresh Token |
 
 - 메시지 큐 구성
@@ -260,10 +274,23 @@
 | --- | --- | --- |
 | 프론트 정적 호스팅 | React 빌드 산출물 | CloudFront OAC만 허용 |
 | 로그 버킷 | 장기 로그 보관 — 앱 로그 (`app-logs/`), VPC Flow Logs (`vpc-flow-logs/`), 결제 VPC Network Firewall flow 로그 (`network-firewall/`), ALB 액세스 로그 (`alb/`) | Fluent Bit 직접 전송, Athena 조회, Object Lock (GOVERNANCE 7일, 90일 보관) |
-| OIDC 발급자 | 자체 IRSA의 OIDC 발급자 정보 · JWKS | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
+| OIDC 발급자 | kubeadm 시기 자체 IRSA의 OIDC 발급자 정보 · JWKS. EKS 에서는 쓰지 않음 (정리 대기) | 공개 읽기 (IAM OIDC provider · GCP WIF가 조회) |
+| Prometheus 볼륨 | EBS gp2 10Gi (PVC). 오브젝트 스토리지는 아니지만 노드가 바뀌어도 지표를 유지하려고 둠. 클러스터와 함께 매일 지워짐 — destroy 때 `72` 가 남은 볼륨 정리 | EBS CSI 드라이버 |
 
 
 ## 인증
+
+| 항목 | 방식 |
+| --- | --- |
+| 진입점 | api-gateway 가 JWT(Access Token)를 검증하고, 내부 서비스는 gRPC 로 호출합니다. 내부 서비스는 외부에 노출하지 않습니다 (Traefik → api-gateway 만) |
+| 토큰 | Access Token 15분(`JWT_ACCESS_EXPIRES_IN`), Refresh Token 7일 슬라이딩(`JWT_REFRESH_EXPIRES_IN`) · 최초 로그인부터 30일 절대 상한(`JWT_REFRESH_ABSOLUTE_MAX_DAYS`). Access · Refresh 는 서로 다른 secret 으로 서명 |
+| Refresh Token 저장 | Valkey 에 계정당 1개(`refresh:<유형>:<id>`). 재발급할 때마다 교체(rotation)하고, 동시 요청 대비로 직전 토큰을 20초 동안 허용(grace). 로그아웃 · 탈퇴 · 비밀번호 변경 시 삭제 |
+| 브라우저 보관 | Access Token 은 메모리, Refresh Token 은 httpOnly 쿠키(`SameSite=Lax`) — [프론트엔드](#프론트엔드) |
+| 비밀번호 | bcrypt (cost 10), 입력 72자 제한 (bcrypt 가 72바이트 넘는 입력을 자르기 때문) |
+| 소셜 로그인 | 카카오 OAuth (auth-service). `KAKAO_CLIENT_ID` 가 비어 있으면 꺼짐. 운영 키는 Terraform `12-secrets` → ESO |
+| 요청 제한 | api-gateway throttle 기본 IP 당 1분 100회 (`THROTTLE_LIMIT`, 부하 테스트 날만 올림) + ALB WAF rate limit |
+| 비밀값 주입 | 운영: Secrets Manager → ESO → `backend-secrets` (JWT secret 은 Terraform `41` 이 매일 새로 만듦) / 개발: OpenBao → ESO |
+
 ## 프론트엔드
 - React 19 + Vite + TypeScript로 만든 SPA이며, 빌드 산출물은 정적 파일(HTML·JS·CSS)입니다.
 - API는 모두 `/api/*` 경로로 api-gateway를 호출합니다. 호출 기본 주소는 빌드 시 `VITE_API_URL`로 정해지며, 비워 두면 같은 출처(`/api`)로 호출합니다.
@@ -376,18 +403,94 @@
 
 - 구성 · 실행 절차는 [infra/ansible README](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/infra/ansible/README.md)에 정리되어 있습니다. (12절 CI/CD · ArgoCD, 14절 결제 노드, 16절 OpenBao · ESO)
 
-## IaC (Terraform)
+### 클라우드 (운영 릴리스)
+- 운영에서는 이미지를 다시 빌드하지 않습니다. develop 파이프라인이 smoke test 를 통과시켜 GHCR 에 올린 이미지(amd64, 커밋 SHA 태그)를 그대로 ECR 로 복사합니다. **검증한 이미지 = 운영 이미지**입니다.
+- 흐름
+
+| 단계 | 내용 | 주체 |
+| --- | --- | --- |
+| 릴리스 PR | develop 커밋에서 `release/<버전>` 브랜치 → main PR (merge commit). `release-source` check 가 `release/*` 외 브랜치를 거부 | 사람 (승인) |
+| `release.yml` plan | 이전 릴리스(gitops `main`)와 비교해 바뀐 컴포넌트(backend · payment / frontend / 클러스터 설정)만 고름 | GitHub Actions |
+| promote | GHCR `<서비스>:<이미지 커밋>` → ECR `<서비스>:<main SHA>` (digest 동일), 프론트 빌드 → S3 `releases/<main SHA>/` | GitHub Actions (OIDC 릴리스 Role — ECR push · S3 `releases/*` 만) |
+| gitops PR | gitops 레포에 `release/<main SHA>` PR 생성 (GitHub App) | GitHub Actions |
+| 운영 반영 | gitops PR 승인 · merge → 메인: ArgoCD sync(3분) / 결제: Parameter Store → pull agent / 프론트: CloudFront KeyValueStore `version` | 사람 (승인) |
+| 결과 알림 | 메인 root sync 성공 · 실패, 결제 배포 결과 → SNS → Slack `#deploy` | 자동 |
+
+- 릴리스 Role 에는 Parameter Store · KeyValueStore 쓰기 권한이 없어, 운영 버전은 gitops PR 이 승인 · merge 된 뒤에만 바뀝니다.
+- 롤백은 gitops 레포에서 이전 릴리스 값으로 되돌리는 PR 입니다. 자동 롤백은 없습니다 (실패 시 이전 Pod 가 계속 서비스하는 롤링 업데이트).
+- 절차(runbook)는 [infra/gitops/prod README](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/infra/gitops/prod/README.md) "릴리스" 절에 있습니다.
 
 ## IaC (Terraform)
-| 모듈 | 역할 |
-|------|------|
-| {{모듈}} | {{역할}} |
+
+운영 환경은 Terragrunt 로 묶은 스택(state 하나씩)으로 나눴습니다. 상세 설계(입출력 · 의존 그래프 · 순서)는 [AWS 인프라 Terraform 스택 설계](AWS-인프라-Terraform-스택-설계)에 있습니다.
+
+| 스택 | 수명 | 역할 |
+|------|------|------|
+| `10-global` · `11-registry` · `12-secrets` · `13-frontend` · `14-gcp-llm` · `15-chatbot-vectors` | 🔒 상시 | 도메인 · 인증서 · 알림 · 로그 버킷, ECR, 외부 비밀값, 프론트 S3 · CloudFront, GCP WIF, 벡터 저장소 |
+| `20-network` · `21-observability-base` · `30-security` | 🔁 매일 | VPC 2개 · 서브넷 · NAT · 결제 VPC 방화벽, 클러스터 로그 그룹, SG 전체 |
+| `41` · `42` · `43` · `44` | 🔁 매일 | 메인 · 결제 RDS, Valkey, SQS, 결제 VPC 엔드포인트 |
+| `50-payment-webhook` · `60-payment-app` · `61-payment-mock` · `71-payment-link` | 🔁 매일 | 토스 웹훅 수신, 결제 서버 ASG · PrivateLink, pg-mock, 메인 쪽 PrivateLink 엔드포인트 |
+| `51-pod-roles` · `72-main-cluster-eks` | 🔁 매일 | 파드 Role, EKS 클러스터 · 노드 그룹 · 애드온 · ArgoCD 설치 |
+| `73-load-generator` · `80-main-edge` · `90-observability-alarms` | 🔁 매일 | 부하 생성기 (테스트 때만), ALB · WAF, CloudWatch 알람 |
+
+- 비용 때문에 🔁 스택은 매일 `terragrunt run --all apply / destroy` 로 다시 만듭니다. 재생성 후 사람 손이 들어가지 않는 것이 목표입니다.
+- `70-main-cluster-kubeadm` 은 EKS 전환 후 실행에서 빠져 있습니다 (코드 삭제 대기).
 
 ## 모니터링
 
+### 운영 (AWS)
+
+메인 클러스터 지표는 클러스터 안 kube-prometheus-stack, 결제 서버 지표는 Amazon Managed Prometheus(AMP), AWS 관리형 자원은 CloudWatch 로 봅니다 (혼합형 — 이유는 [운영환경 클라우드 비용 추정](운영환경-클라우드-비용-추정)).
+
+| 대상 | 수집 | 저장 · 조회 |
+| --- | --- | --- |
+| 메인 앱 · 클러스터 지표 | Prometheus — backend `:9464` PodMonitor, kubelet · cAdvisor · CoreDNS, node-exporter, kube-state-metrics, Traefik, mysqld_exporter(메인 RDS) | Prometheus (platform 노드, EBS 10Gi, 보존 2일 · 3GB) → Grafana `https://grafana.meomulm.click` (WAF 허용 IP 만) |
+| 결제 서버 지표 | Alloy → AMP (APS 인터페이스 엔드포인트) | 메인 Grafana 가 SigV4 로 조회 |
+| RDS · Valkey · ALB | CloudWatch | Grafana CloudWatch 데이터 소스 (Pod Identity, 읽기만) |
+| 로그 | 메인: Fluent Bit → CloudWatch Logs `/team04-hotel/prod/cluster/<네임스페이스>` + S3 로그 버킷 `app-logs/` / 결제: docker awslogs → CloudWatch Logs | CloudWatch Logs Insights, 장기 보관은 S3 (Object Lock 7일, 90일 보관) |
+
+- **대시보드:** 온프레미스 대시보드 사본(서비스 개요 · Node.js 런타임 등) + 운영 전용 `team04 / 진입점 (prod)` (ALB · Traefik 기준 사용자 5xx · p95), `team04 / DB (prod)`, `team04 / 결제 (prod)`. 코드로만 관리해 UI 에서 고친 내용은 재생성 때 사라집니다.
+- **알림 경로:** 모든 알림이 SNS 토픽(`alerts` · `deploy`, KMS 암호화) → AWS Chatbot → Slack `#alerts` · `#deploy` 로 갑니다.
+
+| 출처 | 알림 |
+| --- | --- |
+| Prometheus 규칙 (Alertmanager, `warning` · `critical` 만) | api-gateway 5xx 비율, 이벤트 루프 지연, Pod 재시작 · OOM · 메모리 limit 근접, 워커 CPU t3a 손익분기(41%), Cluster Autoscaler 증설 실패 · 상한 도달, kube-prometheus-stack 기본 규칙 |
+| CloudWatch 알람 (Terraform `90`) | 메인 ALB 5xx 비율 · Target Group unhealthy, RDS CPU · 메모리 · 저장 공간 · 연결 수, Valkey 메모리 · eviction · 연결 수, 결제 결과 DLQ, 웹훅 DLQ · Lambda 오류 · API 5xx, 결제 NLB unhealthy, 결제 배포 실패 · MOCK 배포, 결제 지표 유실, EC2 초과 크레딧 과금 |
+| 배포 결과 | 메인 ArgoCD root sync 성공 · 실패(PostSync hook · CronJob), 결제 배포 agent |
+
+- 매일 재생성이라 **Prometheus 지표는 다음 날로 넘어가지 않습니다.** 부하 테스트처럼 남겨야 할 지표는 export 스크립트로 S3 에 보존합니다.
+
+### 온프레미스 (개발)
+- kube-prometheus-stack(control plane 고정) + Loki(7일), DB · 결제 노드는 Alloy 가 remote_write 로 보냅니다. 구성은 [infra/ansible README](https://github.com/Team-likelion-3rd-Project/likelion-devops-7th-3rd-team04/blob/develop/infra/ansible/README.md)에 있습니다.
+
 ## 실측 검증 결과 요약
-| 시나리오 | 부하 | 실패율 | p95 응답시간 |
+
+운영 EKS 에서 k6 로 측정한 결과입니다 (부하 생성기 `73-load-generator`, 결제는 MOCK). 판정 기준은 조회 p95 < 300ms, 쓰기 p95 < 1s, 에러율 < 1%. 상세는 [성능 테스트](성능-테스트)와 1~4차 결과 페이지에 있습니다.
+
+| 시나리오 | 부하 | 결과 | p95 응답시간 |
 |----------|------|--------|--------------|
-| {{시나리오}} | {{부하}} | {{값}} | {{값}} |
+| stress (상한 탐색) | 1,000 요청/초 | SLO 안 (4차 최종 구성) | 조회 172ms |
+| load (유지) | 800 요청/초 × 유지 | 유지 구간 SLO 안. 시작 구간(1분 만에 800)은 gateway 최소 4개 기준 2분 · 약 1초 | 조회 70–207ms |
+| spike (급증) | 50 → 450 요청/초 | 급증 직후 30–60초 구간도 SLO 안 (gateway 최소 4개) | 72ms (3차 364ms) |
+| 재고 잠금 집중 (같은 객실 · 날짜) | 300 예약/초 (480 까지 통과) | 매진 경로 잠금 대기 0, 999실 동시 예약 오버부킹 0 | 192ms (3차 6.4초) |
+| 결제 확정 (API 단독) | 80회/초 | 통과 | 156ms |
+| 예약 생성 (API 단독) | 160건/초 | 통과 | 65ms |
+| 로그인 | 25건/초 안정, 약 48건/초 CPU 상한 | gRPC 연결 수명 1분으로 고친 뒤 | — |
+| 노드 자동 확장 | Pending 발생 시 | 노드 증설 약 1분 30초 | — |
+| 운영 전환 (kubeadm → EKS) | 조회 3013건 | 실패 0 | 11–12ms |
 
 ## 알려진 한계
+
+| 영역 | 한계 | 대응 · 계획 |
+| --- | --- | --- |
+| 지표 보존 | 매일 재생성이라 Prometheus 지표 · Grafana UI 변경이 다음 날로 넘어가지 않음 | 필요한 지표는 S3 로 export, 대시보드는 코드로 관리 |
+| 운영 도구 단일 Pod | Prometheus · Grafana · ArgoCD application-controller · n8n 은 1개라 그 platform 노드가 사라지면 새 노드가 뜰 때까지 멈춤 (앱 서비스는 영향 없음) | Autoscaler · LB Controller · ESO 등은 AZ 별 2개 |
+| 처리량 상한 | 1,000 요청/초에서 노드 상한(app AZ 별 3대)에 닿아 일부 gateway Pending | 넘기려면 `app_node_max_per_az` 상향 |
+| 급증 직후 | 새 노드가 필요한 급증은 노드 증설(약 1분 30초) 동안 지연 | 자리 맡기(overprovisioning) Pod 1개, gateway HPA 최소 4 |
+| 로그인 | 약 48건/초에서 auth CPU 상한 (bcrypt) | auth HPA 2–5 |
+| 계정당 세션 1개 | Refresh Token 이 계정당 1개라 다른 기기에서 로그인하면 기존 세션이 끊김 | [장애 시나리오](장애-시나리오) 남은 사항 |
+| 같은 IP 사용자 | api-gateway 요청 제한이 IP 단위라 같은 망의 여러 사용자가 함께 막힐 수 있음 | [서비스 기능 안내](서비스-기능-안내) 남은 사항 |
+| 메인 → 결제 gRPC | PrivateLink 안이지만 평문 (TLS 미적용) | 고정 이름에 공인 인증서를 받을 수 없어 보류 ([보안 그룹 계층 설계](보안-그룹-계층-설계) 5절) |
+| 결제 egress 검사 | Network Firewall 은 TLS SNI 만 봄 — SNI 를 속이고 다른 IP 로 접속하면 통과 (TLS inspection 미도입). 메인 VPC egress 는 검사하지 않음 | 검사 대상이 늘면 Transit Gateway + Inspection VPC 검토 |
+| 백업 | 운영 RDS 는 매일 재생성(`skip_final_snapshot`)이라 날짜를 넘긴 데이터 보존 없음 | 상시 운영 시 스냅샷 · PITR 필요 |
+| kubeadm 잔여 코드 | `70` · Ansible AWS 역할 · 자체 OIDC · CP 서브넷 · SG 가 코드에 남음 | [스택 설계 — 정리 대기](AWS-인프라-Terraform-스택-설계#정리-대기) |
