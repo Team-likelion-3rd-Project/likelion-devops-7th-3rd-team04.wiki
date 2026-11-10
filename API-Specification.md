@@ -10,6 +10,7 @@
 이 문서는 [GitLab REST API 문서화 스타일가이드](https://docs.gitlab.com/development/documentation/restful_api_styleguide/)의 형식(요청 속성 표 → cURL 예시 → JSON 응답)을 따릅니다.
 
 > **변경 이력**
+> - 2026-11-10: 코드 대조 반영 — 🆕 내 예약 단건 조회 `GET /api/bookings/me/{reservationId}`(5.18), 🆕 내 결제 단건 조회 `GET /api/payments/me/{paymentId}`(6.7), 회원 예약·결제 목록 조건 · 페이지와 응답 `total`(5.3 · 5.5 · 6.3 · 6.4) — page 없이 부르면 최신순 앞쪽 100건까지 — LDP-241 #512 / 6.1 `POST /api/payments` 제거 반영(#189), 6.5 응답 형식 명시
 > - 2026-11-09: 🆕 수영장 · 라운지 소인 인원 `poolChildGuestCount` · `loungeChildGuestCount`(5.2 · 대리 예약), 시설별 인원 상한 400 `FACILITY_GUEST_COUNT_EXCEEDED` — LDP-247 #519
 > - 2026-11-05: 코드 대조 반영 — 🆕 관리자 지점·직급 권한(공통 규칙, LDP-176·178), 🆕 gRPC 호출 기한(공통 규칙, LDP-223), 객실 사진 `imageUrl` 고정 URL(4.4, LDP-224), 지점별 공지 `hotelId`(4.19, LDP-188), 챗봇 메시지 500자(7.1, LDP-212)
 > - 2026-11-02: 카카오 로그인 리뷰 후속(LDP-205 #424) — 2.11 `SOCIAL_STATE_INVALID` retryable false, `SOCIAL_LOGIN_FAILED`는 인가 코드 오류만·카카오 설정 오류는 503 `SOCIAL_PROVIDER_UNAVAILABLE`, 회원 정보 확인 장애 503 `SOCIAL_LOGIN_UNAVAILABLE`, 🆕 404 `SOCIAL_ACCOUNT_NOT_FOUND`, 2.8 인가 주소에 `scope`, 2.10 가입 직전 이메일 재확인·동시 요청은 한 번만 가입
@@ -33,9 +34,6 @@
 > - 2026-10-19: 객실 재고 구조 반영(4.4~4.11 — `totalCount`, 날짜별 `remainingCount`·`isSaleStopped`, 재고 처리 gRPC, LDP-62 #132), 결제 시도 `CONFIRMING` 추가(5.1·5.9, LDP-67 #129), 환불 흐름(5.6), 결제 실패 코드 `ALREADY_PAID`·503 `PAYMENT_SERVICE_UNAVAILABLE`·MOCK 거절 재현(5.9·5.10), 결제 결과 이벤트 페이로드 확정(6.6, LDP-26), 예약 응답의 빈 값 표기를 실제 구현(`""`)에 맞춤 — LDP-70 #138
 > - 2026-10-14: 결제 준비·승인 API 추가(5.8, 5.9), 결제 API 실패 응답 형식(5.10), 예약 응답에 결제 필드 추가(5.1), 예약·결제 상태값 갱신, 6.1 `POST /api/payments` 제거 예정 표시, 6.6 결제 결과 이벤트 4종으로 정리, 헬스체크(1장) 실제 구현 반영 — 2026-10-13 백엔드·프론트 합의 기준
 
-이 문서 확인 시, 클로드코드로 제작한 두 문서 참고 바랍니다.
-(https://claude.ai/artifact/3cYV6MUEyJcLrGXi6Khqkc)
-(https://claude.ai/artifact/QN7hab9shEHywgYSGVbKrp)
 
 
 ---
@@ -1246,7 +1244,7 @@ curl --request GET \
 
 > 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 회원 검색·호실 조회·예약 조회 서비스 장애는 503 `USER_SERVICE_UNAVAILABLE`·`HOTEL_SERVICE_UNAVAILABLE`·`BOOKING_SERVICE_UNAVAILABLE`.
 
-**예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11, 5.14~5.16 공통)**
+**예약 항목 필드 (5.1~5.3, 5.5, 5.6, 5.11, 5.14~5.16, 5.18 공통)**
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
@@ -1332,17 +1330,25 @@ curl --request POST \
 ---
 
 ### 5.3 `GET /api/bookings/me` — 내 예약 목록
-인증 필요(User).
+인증 필요(User). 최신순. 🆕 상태 조건·페이지 (LDP-241) — **page를 주지 않으면 최신순 앞쪽 `size`건(기본·최대 100)까지만** 돌려줍니다. 잘렸는지는 `total`로 압니다.
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `status` | string | X | 🆕 예약 상태, 쉼표로 여러 개 (예: 결제 대기 = `PENDING_PAYMENT`, 취소 가능 = `PENDING_PAYMENT,RESERVED`) |
+| `page` | number | X | 🆕 페이지 (1부터). 생략하면 최신순 앞쪽 `size`건 |
+| `size` | number | X | 🆕 한 페이지 개수 (page를 주면 기본 20, 생략하면 기본 100, 최대 100) |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/bookings/me" \
+  --url "http://localhost:3000/api/bookings/me?status=PENDING_PAYMENT&page=1&size=20" \
   --header "Authorization: Bearer <accessToken>"
 ```
 
-**응답 (200 OK)**: 5.1과 동일한 형태(본인 예약만)
+**응답 (200 OK)**: 5.1과 동일한 형태(본인 예약만, `bookings` + `total`)
 
-> 🆕 결제 결과 화면은 결제 승인(5.9) 뒤 이 API를 **1초 간격, 최대 10초** 재조회해서 `status`가 `RESERVED`(완료) / `PAYMENT_FAILED`·`EXPIRED`(실패)로 바뀌는지 확인합니다. 결제 승인 응답은 즉시 오지만, 예약 확정은 결제 결과 이벤트(6.6)로 보통 1초 안에 따라옵니다. 🆕 목록 화면에서는 `lastPaymentAttemptStatus = CONFIRMING`인 예약의 결제 버튼을 막습니다(5.1).
+> 🆕 `total` = 조건에 맞는 전체 예약 수 (페이지와 무관). 결제 대기 건수만 필요하면 `status=PENDING_PAYMENT&page=1&size=1`의 `total`을 씁니다(마이페이지 결제 대기 배지). 조건이 잘못되면(예: `size=500`, 없는 `status`) 400, 예약 서비스 장애는 503 `BOOKING_SERVICE_UNAVAILABLE`.
+
+> 🆕 결제 결과 화면은 결제 승인(5.9) 뒤 **예약 단건 조회(5.18)**를 **1초 간격, 최대 10초** 재조회해서 `status`가 `RESERVED`(완료) / `PAYMENT_FAILED`·`EXPIRED`(실패)로 바뀌는지 확인합니다(LDP-241 전에는 이 목록 전체를 다시 불렀음). 결제 승인 응답은 즉시 오지만, 예약 확정은 결제 결과 이벤트(6.6)로 보통 1초 안에 따라옵니다. 🆕 목록 화면에서는 `lastPaymentAttemptStatus = CONFIRMING`인 예약의 결제 버튼을 막습니다(5.1).
 
 ---
 
@@ -1375,11 +1381,11 @@ curl --request GET \
 ---
 
 ### 5.5 `GET /api/bookings/{userId}` — 특정 회원 예약 목록
-인증 필요(Admin). 응답은 5.1과 동일한 형태.
+인증 필요(Admin). 응답은 5.1과 동일한 형태(`bookings` + `total`). 🆕 쿼리 `status`·`page`·`size`는 5.3과 같고, page를 주지 않으면 최신순 앞쪽 100건까지입니다 (LDP-241). 지점 관리자·직원에게는 자기 지점 예약만 돌려줍니다 (LDP-178).
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/bookings/1" \
+  --url "http://localhost:3000/api/bookings/1?page=1&size=20" \
   --header "Authorization: Bearer <adminAccessToken>"
 ```
 
@@ -1827,6 +1833,32 @@ curl --request POST \
 
 ---
 
+### 5.18 🆕 `GET /api/bookings/me/{reservationId}` — 내 예약 단건 조회
+인증 필요(User). 본인 예약 한 건을 목록(5.3)과 같은 형태(결제 시도 상태·방 번호 포함)로 돌려줍니다. 결제 확정 대기 화면·예약 상세·예약 완료 화면이 목록 전체 대신 씁니다 (LDP-241 #512).
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/bookings/me/1" \
+  --header "Authorization: Bearer <accessToken>"
+```
+
+**응답 (200 OK)**: 5.1의 항목 1개 형태
+
+**응답 (404) — 없는 예약 또는 다른 회원의 예약** (실패 응답 형식은 5.10과 같음)
+```json
+{
+  "statusCode": 404,
+  "error": "Not Found",
+  "code": "RESERVATION_NOT_FOUND",
+  "message": "존재하지 않는 예약입니다.",
+  "retryable": false
+}
+```
+
+> 다른 회원의 예약도 403이 아니라 404로 답해 예약 번호가 있는지 알 수 없게 합니다. 예약 서비스 장애는 503 `BOOKING_SERVICE_UNAVAILABLE`.
+
+---
+
 ## 6. PaymentService API — 토스페이먼츠 연동 · 결제 VPC 분리 반영
 
 > **변경 요약**(2026-10-08 회의 확정): 결제는 별도 VPC(prod)/별도 VM+Tailscale ACL(dev)로 분리됩니다. 메인→결제는 PrivateLink로 직접 호출, 결제→메인은 새 연결 없이 **SQS 이벤트**만 발행합니다. 환불도 결제 요청과 동일하게 SQS 사용. 외부 PG 웹훅은 api-gateway가 아니라 **결제 VPC/VM 자체 ALB+WAF**(또는 dev는 API Gateway+Lambda+SQS 웹훅 큐)로 직접 받습니다.
@@ -1847,51 +1879,9 @@ curl --request POST \
 > | 🆕 `REFUND_MANUAL_REQUIRED` | 환불을 10번 시도해도 실패(또는 환불 키 없음) → 자동 재시도 중단, 운영자가 PG 콘솔에서 수동 환불 (LDP-97) |
 > | 🆕 `UNKNOWN_MANUAL_REQUIRED` | 결과 불명 결제를 24시간 안에 확정하지 못함 → 자동 조회 중단, 운영자가 PG 콘솔에서 확인 (LDP-97) |
 
-### 6.1 ⚠️ `POST /api/payments` — 결제 요청 (제거 예정)
-인증 필요(User).
+### 6.1 ~~`POST /api/payments` — 결제 요청~~ (제거됨)
 
-> ⚠️ **제거 예정**: 2차 방식(pg-mock 즉시 승인)입니다. 프론트는 새 흐름(5.8 → 5.9)으로 바뀌고 있고(PR #86), 새 흐름이 develop에 반영되면 이 API를 제거합니다. 새로 쓰지 마세요. 부하 테스트도 5.8 → 5.9 MOCK 모드로 바꿉니다.
-
-**요청 속성**
-
-| 속성 | 위치 | 타입 | 필수 | 설명 |
-|---|---|---|---|---|
-| `reservationId` | body | number | Y | 예약 PK |
-| `paymentMethod` | body | string | Y | 결제 수단(예: `CARD`) |
-
-```shell
-curl --request POST \
-  --url "http://localhost:3000/api/payments" \
-  --header "Authorization: Bearer <accessToken>" \
-  --header "Content-Type: application/json" \
-  --data '{
-    "reservationId": 1,
-    "paymentMethod": "CARD"
-  }'
-```
-
-**응답 (201 Created)**
-```json
-{
-  "paymentId": 1,
-  "reservationId": 1,
-  "approvalNumber": "12345678",
-  "amount": 400000,
-  "paymentMethod": "CARD",
-  "status": "APPROVED",
-  "paidAt": "2026-08-16T10:00:03Z",
-  "userId": 1
-}
-```
-
-**응답 (409) — 이미 결제됨**
-```json
-{
-  "statusCode": 409,
-  "message": "이미 결제된 예약입니다.",
-  "error": "Conflict"
-}
-```
+> **제거됨** (#189, 2026-10-20): 2차 방식(pg-mock 즉시 승인)은 api-gateway에서 지웠습니다. 결제는 예약 쪽 API **5.8 결제 준비 → (토스 결제창) → 5.9 결제 승인**으로만 진행합니다. 부하 테스트도 5.8 → 5.9 MOCK 모드를 씁니다. 결제 응답 형식은 6.5를 보세요.
 
 ---
 
@@ -1934,11 +1924,17 @@ curl --request POST \
 ---
 
 ### 6.3 `GET /api/payments/me` — 내 결제 목록
-인증 필요(User).
+인증 필요(User). 최신순. 🆕 조건·페이지 (LDP-241) — **page를 주지 않으면 최신순 앞쪽 `size`건(기본·최대 100)까지만** 돌려줍니다.
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `reservationId` | number | X | 🆕 이 예약의 결제만. 실패·재시도 결제가 있으면 여러 건일 수 있어 목록으로 돌려줌 — 환불 상태 표시용 |
+| `page` | number | X | 🆕 페이지 (1부터). 생략하면 최신순 앞쪽 `size`건 |
+| `size` | number | X | 🆕 한 페이지 개수 (page를 주면 기본 20, 생략하면 기본 100, 최대 100) |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/payments/me" \
+  --url "http://localhost:3000/api/payments/me?page=1&size=20" \
   --header "Authorization: Bearer <accessToken>"
 ```
 
@@ -1958,11 +1954,14 @@ curl --request GET \
       "receiptUrl": "https://dashboard.tosspayments.com/receipt/redirection?transactionId=...",
       "refundedAt": ""
     }
-  ]
+  ],
+  "total": 1
 }
 ```
 
 > `status`는 6장 머리의 9종입니다. 승인 전(`PROCESSING` 등) 결제는 `approvalNumber`, `paidAt`이 빈 문자열(`""`)로 내려옵니다.
+
+> 🆕 `total` = 조건에 맞는 전체 결제 수 (페이지와 무관). 조건이 잘못되면 400, 결제 서비스 장애는 503 `PAYMENT_SERVICE_UNAVAILABLE`.
 
 | 필드 | 설명 |
 |---|---|
@@ -1974,18 +1973,26 @@ curl --request GET \
 ---
 
 ### 6.4 `GET /api/payments/users/{userId}` — 특정 회원 결제 목록
-인증 필요(Admin). 응답은 6.3과 동일한 형태.
+인증 필요(Admin). 응답은 6.3과 동일한 형태(`payments` + `total`). 🆕 page를 주지 않으면 최신순 앞쪽 100건까지입니다 (LDP-241).
+
+| 쿼리 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `reservationIds` | string | X | 🆕 이 예약들의 결제만, 쉼표로 여러 개 (최대 100개 — 관리자 예약 목록이 지금 페이지의 예약만 조회) |
+| `page` | number | X | 🆕 페이지 (1부터) |
+| `size` | number | X | 🆕 한 페이지 개수 (page를 주면 기본 20, 생략하면 기본 100, 최대 100) |
 
 ```shell
 curl --request GET \
-  --url "http://localhost:3000/api/payments/users/1" \
+  --url "http://localhost:3000/api/payments/users/1?reservationIds=12,15" \
   --header "Authorization: Bearer <adminAccessToken>"
 ```
+
+> 지점 관리자·직원에게는 자기 지점 예약의 결제만 돌려줍니다 (LDP-178). 결제에는 지점 정보가 없어 그 회원의 지점 예약 번호로 거릅니다.
 
 ---
 
 ### 6.5 `GET /api/payments/{paymentId}` — 결제 상세 조회
-인증 필요(Admin).
+인증 필요(Admin). 지점 관리자·직원은 자기 지점 예약의 결제만 볼 수 있습니다 (LDP-178). 손님은 6.7을 씁니다.
 
 ```shell
 curl --request GET \
@@ -1993,7 +2000,7 @@ curl --request GET \
   --header "Authorization: Bearer <adminAccessToken>"
 ```
 
-**응답 (200 OK)**: 6.1의 응답과 동일한 형태
+**응답 (200 OK)**: 6.3의 `payments` 항목 1개와 동일한 형태
 
 **응답 (404)**
 ```json
@@ -2062,6 +2069,32 @@ payment-service는 결제 상태를 바꾸는 트랜잭션 안에서 `payment_ou
 | 로컬 | ElasticMQ(SQS 호환)로 같은 큐 이름·설정 사용 (`docker-compose.yml`의 `elasticmq`) |
 
 > 웹훅 큐·결제결과 큐 각각 **DLQ(재시도 초과 큐)**를 둬서, 반복 실패한 메시지가 유실되지 않고 별도로 쌓이게 합니다.
+
+---
+
+### 6.7 🆕 `GET /api/payments/me/{paymentId}` — 내 결제 단건 조회
+인증 필요(User). 본인 결제 한 건을 돌려줍니다. 결제 상세 화면이 결제 목록 전체 대신 씁니다 (LDP-241 #512). 관리자용 6.5는 소유자를 확인하지 않아 손님이 쓸 수 없습니다.
+
+```shell
+curl --request GET \
+  --url "http://localhost:3000/api/payments/me/1" \
+  --header "Authorization: Bearer <accessToken>"
+```
+
+**응답 (200 OK)**: 6.3의 `payments` 항목 1개와 동일한 형태
+
+**응답 (404) — 없는 결제 또는 다른 회원의 결제** (실패 응답 형식은 5.10과 같음)
+```json
+{
+  "statusCode": 404,
+  "error": "Not Found",
+  "code": "PAYMENT_NOT_FOUND",
+  "message": "존재하지 않는 결제내역입니다.",
+  "retryable": false
+}
+```
+
+> 다른 회원의 결제도 404로 답합니다. 결제 서비스 장애는 503 `PAYMENT_SERVICE_UNAVAILABLE`. 예약 하나의 결제(실패·재시도 포함)를 모두 보려면 6.3 `?reservationId=`를 씁니다.
 
 ---
 
@@ -2142,7 +2175,7 @@ curl --request GET \
 - 전역 예외 필터 도입 — 공통 규칙(`{error, code}`)과 실제 구현(`{statusCode, message, error}`) 불일치 해소
 - ~~`/health/live`, `/health/ready` 전용 엔드포인트 추가~~ → 전 서비스 `GET /health`로 반영 완료(1장, LDP-29). liveness/readiness 분리는 필요해지면 검토
 - ~~🆕 토스 결제위젯 연동 시 `customerKey`(고객 식별 키)를 5.8 응답에 추가할지 결정~~ → 프론트가 비회원 키(`ANONYMOUS`)로 연동해(#240) 5.8 응답에 추가하지 않음. 저장 카드·회원별 결제 수단이 필요해지면 다시 검토
-- 🆕 새 결제 흐름 반영 후 6.1 `POST /api/payments` 제거
+- ~~🆕 새 결제 흐름 반영 후 6.1 `POST /api/payments` 제거~~ → #189에서 제거 (6.1)
 - 결제 웹훅 수신 엔드포인트의 실제 공개 주소(dev: API Gateway+Lambda, prod: 결제 VPC ALB+WAF) 확정 후 6.2 URL 갱신
 - 토스페이먼츠 실연동 후 `PaymentWebhookDto` 필드가 토스 실제 스펙에 맞게 변경될 수 있음
 - 온프레미스 결제 VM의 Tailscale ACL 세부 태그 규칙 확정
