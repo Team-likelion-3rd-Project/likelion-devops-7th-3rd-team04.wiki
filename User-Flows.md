@@ -1,6 +1,6 @@
 # User Flows
 
-> **기준:** 3차 저장소 `frontend`의 라우트(`frontend/src/App.tsx`, `frontend/src/admin/AdminApp.tsx`)와 API 호출 코드(`frontend/src/api/*`). 2차 최종 코드(`c6356bd`)를 #34에서 이전한 것이라 분석 내용이 그대로 유효합니다. · 작성 2026-10-08 (#21) · 현행화 2026-10-13 (#59) · 2026-10-22 (가입·탈퇴 오류, 토스 결제위젯, 예약 관리, 401 자동 재발급, 영수증)
+> **기준:** 3차 저장소 `frontend`의 라우트(`frontend/src/App.tsx`, `frontend/src/admin/AdminApp.tsx`)와 API 호출 코드(`frontend/src/api/*`). 2차 최종 코드(`c6356bd`)를 #34에서 이전한 것이라 분석 내용이 그대로 유효합니다. · 작성 2026-10-08 (#21) · 현행화 2026-10-13 (#59) · 2026-10-22 (가입·탈퇴 오류, 토스 결제위젯, 예약 관리, 401 자동 재발급, 영수증) · 2026-11-10 (화면별 API를 현재 코드에 맞춤 — 레거시 `POST /api/payments` 제거 #189, 내 예약·결제 단건 조회·페이지 #512, 요청 제한·`trust proxy`)
 > **표시:** 🔒 로그인 필요 · 🛡️ 관리자 전용 · ⚠️ 3차에서 바뀌거나 개선할 부분
 > **함께 보기:** API 요청·응답 형식은 [API Specification](API-Specification), 데이터 구조와 결제 흐름은 [ERD](ERD#결제-흐름과-테이블)
 > 결제는 3차 흐름(결제 준비 → 토스 결제위젯 또는 MOCK → 승인 → SQS로 예약 확정)으로 바뀌었습니다 (PR #86, #240). 4는 2차 기록이고, 현재 흐름은 [4-2](#4-2-결제-3차-목표-토스--결제-분리)를 보세요.
@@ -93,15 +93,15 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 | 예약 조건 | `/reservation` | ReservationPage | - | - |
 | 객실 선택 | `/reservation/rooms` | RoomSelectionPage | - | `GET /api/hotels/:hotelId/rooms/search` |
 | 옵션·요금 | `/reservation/options` | ReservationOptionsPage | 🔒 (예약 버튼) | `GET .../rooms/:roomId`, `GET .../availability`, `POST /api/bookings` |
-| 예약 완료 | `/reservation/complete/:reservationId` | ReservationCompletePage | 🔒 | `GET /api/bookings/me`, `GET /api/bookings/:id/facilities`, `POST /api/payments` |
+| 예약 완료 | `/reservation/complete/:reservationId` | ReservationCompletePage | 🔒 | `GET /api/bookings/me/:id`, `GET /api/bookings/:id/facilities`, 결제 모달(`POST /api/bookings/:id/payment-attempts` → `.../confirm`) |
 | 회원 정보 | `/mypage` | MyPage | 🔒 | `GET·PUT /api/users/me` |
 | 비밀번호 변경 | `/mypage/password` | ChangePasswordPage | 🔒 | `PATCH /api/auth/password` |
 | 회원 탈퇴 | `/mypage/withdraw` | WithdrawPage | 🔒 | `DELETE /api/users/me` |
-| 예약 내역 | `/mypage/reservations` | ReservationHistoryPage | 🔒 | `GET /api/bookings/me` |
-| 예약 상세 | `/mypage/reservations/:reservationId` | ReservationDetailPage | 🔒 | `GET /api/bookings/me`, `PUT /api/bookings/:id`(취소), `POST /api/payments` |
-| 결제 내역 | `/mypage/payments` | PaymentsPage | 🔒 | `GET /api/payments/me` |
-| 결제 대기 | `/mypage/payments/pending` | PaymentsPendingPage | 🔒 | `GET /api/bookings/me`, `POST /api/payments` |
-| 결제 상세 | `/mypage/payments/:paymentId` | PaymentDetailPage | 🔒 | `GET /api/payments/me`, `GET /api/bookings/me` |
+| 예약 내역 | `/mypage/reservations` | ReservationHistoryPage | 🔒 | `GET /api/bookings/me?page=&size=` |
+| 예약 상세 | `/mypage/reservations/:reservationId` | ReservationDetailPage | 🔒 | `GET /api/bookings/me/:id`, `PUT /api/bookings/:id`(취소), 결제 모달(`POST /api/bookings/:id/payment-attempts` → `.../confirm`) |
+| 결제 내역 | `/mypage/payments` | PaymentsPage | 🔒 | `GET /api/payments/me?page=&size=` |
+| 결제 대기 | `/mypage/payments/pending` | PaymentsPendingPage | 🔒 | `GET /api/bookings/me?status=PENDING_PAYMENT`, 결제 모달(`POST /api/bookings/:id/payment-attempts` → `.../confirm`) |
+| 결제 상세 | `/mypage/payments/:paymentId` | PaymentDetailPage | 🔒 | `GET /api/payments/me/:id`, `GET /api/bookings/me/:id` |
 | 로그인 | `/login` | LoginPage | - | `POST /api/auth/login` |
 | 회원가입 | `/signup` | SignupPage | - | `POST /api/auth/register` |
 | 결제 결과 | `/reservation/payment/success` | PaymentSuccessPage | 🔒 | 결제 승인·상태 조회 |
@@ -175,7 +175,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 - **예외 흐름:**
   - 존재하지 않는 `hotelId`면 HotelLayout에서 처리해요.
   - 객실 API가 실패하면 화면에 오류 문구를 보여줘요.
-- ⚠️ 호텔 목록과 호텔 상세는 API가 아니라 프론트 파일(`data/hotels.ts`)에 하드코딩되어 있어요. 객실 정보만 API로 받아와요.
+- ✅ 호텔 목록·상세 정보는 API(`GET /api/hotels`)로 받아와요 (PR #105). 사진만 프론트 파일(`data/hotels.ts`)에 있어요.
 
 ## 3. 객실 검색 · 예약 생성
 
@@ -196,9 +196,9 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
   - 검색 조건 없이 ②나 ③에 직접 들어오면 ① `/reservation`으로 되돌려요.
   - 체크인/아웃 날짜를 고르지 않으면 다음 단계로 갈 수 없어요.
   - 예약 가능한 객실이 없거나 검색 API가 실패하면 ②에 안내나 오류 문구를 보여줘요.
-  - 로그인하지 않은 상태로 예약하기를 누르면 "로그인이 필요합니다." 오류를 보여줘요. ⚠️ 로그인 화면으로 자동 이동하지는 않아요.
+  - 로그인하지 않은 상태로 예약하기를 누르면 로그인 화면으로 이동하고, 로그인하면 고르던 조건 그대로 돌아와요 (PR #89).
   - 예약 생성 API가 실패하면 서버 메시지를 그대로 보여줘요. 예: 그 사이에 재고가 없어진 경우
-  - ④를 새로고침하면 `state`가 없으므로 `GET /api/bookings/me`로 다시 조회해요.
+  - ④를 새로고침하면 `state`가 없으므로 `GET /api/bookings/me/:id`(예약 단건, #512)로 다시 조회해요.
 
 ## 4. 결제 (현재: 모의 결제)
 
@@ -245,7 +245,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 
 ```
 마이페이지 사이드바 "결제대기"(개수 뱃지) -> 결제 대기 /mypage/payments/pending
-  -> GET /api/bookings/me (PENDING_PAYMENT만 표시) -> 결제하기 -> 결제 모달 -> 목록에서 제거 -> 결제 완료 모달
+  -> GET /api/bookings/me?status=PENDING_PAYMENT -> 결제하기 -> 결제 모달 -> 목록에서 제거 -> 결제 완료 모달
 ```
 - **전제 조건:** 🔒 로그인 필요
 - **예외 흐름:**
@@ -255,7 +255,7 @@ API 주소는 빌드할 때 `VITE_API_URL`로 정해져요(비어 있으면 같�
 ## 6. 내 예약 확인 · 취소
 
 ```
-예약 내역 /mypage/reservations (GET /api/bookings/me) -> 예약 상세 /mypage/reservations/:id
+예약 내역 /mypage/reservations (GET /api/bookings/me?page=) -> 예약 상세 /mypage/reservations/:id (GET /api/bookings/me/:id)
   -> [PENDING_PAYMENT] 결제하기 / 예약 취소
   -> [RESERVED] 예약 취소 -> 확인 모달 -> PUT /api/bookings/:id -> CANCELLED
 ```
@@ -365,13 +365,14 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 |---|---|---|---|
 | A. 둘러보기 (비회원) | 60% | [2. 호텔 둘러보기](#2-호텔-둘러보기-비회원) | `GET /api/hotels` → `/:hotelId` → `/:hotelId/rooms` → `/rooms/:roomId/availability` |
 | B. 검색 | 15% | [3. ②객실 선택](#3-객실-검색--예약-생성) | `GET /:hotelId/rooms/search` → 객실 상세 |
-| C. 예약과 결제 | 10% | [1. 로그인](#1-회원가입--로그인) → [3](#3-객실-검색--예약-생성) → [4](#4-결제-현재-모의-결제) | 로그인 → 가용성 조회 → `POST /api/bookings` → `POST /api/payments` |
-| D. 내 예약 확인 | 10% | [6](#6-내-예약-확인--취소), [7](#7-결제-내역) | `GET /api/bookings/me` → `GET /api/payments/me` |
+| C. 예약과 결제 | 10% | [1. 로그인](#1-회원가입--로그인) → [3](#3-객실-검색--예약-생성) → [4](#4-결제-현재-모의-결제) | 로그인 → 가용성 조회 → `POST /api/bookings` → `POST /api/bookings/:id/payment-attempts` → `.../confirm` (MOCK) |
+| D. 내 예약 확인 | 10% | [6](#6-내-예약-확인--취소), [7](#7-결제-내역) | `GET /api/bookings/me` → `GET /api/payments/me` (#512 이후 첫 페이지 20건 · 단건 조회) |
 | E. 챗봇 | 5% | [9. 챗봇](#9-챗봇) | `POST /api/chat-bots/messages` → `GET /api/chat-bots/messages` |
 
 **실제 화면과 다른 점**
-- **시나리오 A:** 실제 프론트의 호텔 목록과 상세는 하드코딩이라 `GET /api/hotels`, `GET /api/hotels/:hotelId`를 호출하지 않아요. A의 API 호출 순서는 실제 사용자 트래픽과 다를 수 있어요.
-- **시나리오 E:** `GET /api/chat-bots/messages`는 **로그인이 필요한** API예요(`JwtAuthGuard`). 그런데 실제 챗봇 위젯은 이 API를 호출하지 않아요. 테스트하려면 로그인 토큰이 있어야 해요.
+- **시나리오 A:** 호텔 목록·상세가 API 조회로 바뀌어(PR #105) 실제 화면도 `GET /api/hotels`를 호출해요.
+- **시나리오 E:** 챗봇은 **부하 테스트에서 뺐어요** ([성능 테스트](성능-테스트) v1.1).
+- 실제 측정(1~4차)은 흐름 A 65% · B 15% · C 10% · D 10%로 돌렸어요 ([성능 테스트](성능-테스트)).
 
 **요청 제한 (api-gateway, 현재 코드 기준 — 2차에서 이전)**
 
@@ -381,9 +382,10 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 | 챗봇 메시지 전송 `POST /api/chat-bots/messages` | IP당 60초에 10회 | `chat-bot.controller.ts` `@Throttle` |
 | 토큰 재발급 `POST /api/auth/refresh`, `/admin/refresh` | IP당 10초에 20회 | `auth.controller.ts` `@Throttle` |
 
-- 부하 테스트를 한 대의 PC(같은 IP)에서 돌리면 이 제한 때문에 **대부분 429가 날 수 있어요.**
+- 부하 테스트를 한 대의 PC(같은 IP)에서 돌리면 이 제한 때문에 **대부분 429가 날 수 있어요.** 그래서 기본 한도를 환경변수 `THROTTLE_LIMIT`으로 바꿀 수 있게 했고, 부하 테스트 날에만 테스트 브랜치에서 30000으로 올려요 ([성능 테스트](성능-테스트) 선행 조건).
 - 프론트는 429를 자동으로 재시도하지만, k6 같은 도구는 그대로 실패로 기록해요.
-- api-gateway에는 프록시 신뢰 설정(`trust proxy`)이 없어요. ALB 뒤에서는 사용자의 실제 IP가 아니라 ALB의 IP로 횟수를 셀 수 있어요. 실제 환경에서 확인이 필요해요.
+- ✅ api-gateway는 프록시 신뢰 설정(`trust proxy`, `trust-proxy.ts`)으로 `X-Forwarded-For`에서 실제 사용자 IP를 꺼내 횟수를 세요. ALB의 IP로 세지 않아요.
+- 요청 수는 Valkey에 모아 세므로 api-gateway Pod가 여러 개여도 한도는 그대로예요.
 
 ## 3차 개선 포인트
 
@@ -403,9 +405,9 @@ TECHNICAL MEETING(2026-10-08, #14)에서 정한 시나리오와 이 문서의 �
 
 | # | 정할 내용 | 누구와 | 바뀌는 곳 |
 |---|---|---|---|
-| 1 | 성능 테스트에서 요청 제한(IP당 분당 100회 등)을 어떻게 다룰지 (테스트용 한도·설정) | 성능 테스트 담당(#19) · Backend | [성능 테스트와의 연결](#성능-테스트-시나리오와의-연결) |
-| 2 | ALB 뒤에서 요청 제한이 실제 사용자 IP로 계산되는지 (`trust proxy` 없음) | Backend · Cloud | 요청 제한 표 |
-| 3 | 시나리오 A·E를 실제 화면 기준으로 고칠지, 프론트를 API 호출로 바꿀지 | 성능 테스트 담당 | 성능 테스트 연결 표 |
+| 1 | ✅ 성능 테스트의 요청 제한 → `THROTTLE_LIMIT` 환경변수, 테스트 브랜치에서만 30000 + WAF rate limit 예외(#471) | 성능 테스트 담당(#19) · Backend | [성능 테스트와의 연결](#성능-테스트-시나리오와의-연결) |
+| 2 | ✅ ALB 뒤에서 실제 사용자 IP로 계산 → `trust proxy` 적용(`trust-proxy.ts`) | Backend · Cloud | 요청 제한 표 |
+| 3 | ✅ 시나리오 A는 프론트를 API 호출로 바꿔 해결(PR #105), E(챗봇)는 부하 테스트에서 제외 | 성능 테스트 담당 | 성능 테스트 연결 표 |
 | 4 | ✅ 3차 저장소로 이전 완료 (#34, 2026-10-12) | 팀 전체 | 문서 기준 갱신 (#59) |
 | 5 | ✅ 결제 작업 M2 진행, 토스 **결제위젯(주문서형)** 확정 (2026-10-13). 상세 API는 Wiki API 명세 기준 | Backend | [4-2](#4-2-결제-3차-목표-토스--결제-분리) |
 | 6 | ✅ 공지사항 구현 (PR #298). 규정 화면은 보류 | 팀 전체 | 화면 지도, 개선 포인트 6·7 |
